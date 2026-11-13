@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-13 21:30+0000\n"
+"POT-Creation-Date: 2026-11-13 22:54+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,21 +17,23 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: src/splent_io/splent_feature_lab_sessions/__init__.py:39
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
-msgid "Sessions"
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:38
+msgid "My space"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:41
+msgid "My sessions"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/hooks.py:40
 msgid "Open session"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:136
+#: src/splent_io/splent_feature_lab_sessions/routes.py:137
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:141
+#: src/splent_io/splent_feature_lab_sessions/routes.py:144
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
@@ -128,6 +130,11 @@ msgstr ""
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:53
 #, python-format
 msgid "The model did not answer: %(why)s"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
+msgid "Sessions"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:7
@@ -329,7 +336,10 @@ msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:85
 #, python-format
-msgid "Everything else is deleted when the booking ends, at %(time)s."
+msgid ""
+"When the booking ends, at %(time)s, the rest of your home is copied to "
+"%(folder)s (caches and files over 2 GB are left out) and removed from the"
+" machine."
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:98

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-13 20:08+0000\n"
+"POT-Creation-Date: 2026-11-13 22:54+0000\n"
 "PO-Revision-Date: 2026-11-13 20:09+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: es\n"
@@ -18,9 +18,32 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:38
+msgid "My space"
+msgstr "Mi espacio"
+
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:41
+msgid "My sessions"
+msgstr "Mis sesiones"
+
 #: src/splent_io/splent_feature_lab_sessions/hooks.py:40
 msgid "Open session"
 msgstr "Abrir sesión"
+
+#: src/splent_io/splent_feature_lab_sessions/routes.py:137
+msgid "It could not start now. Pick another time; the files stay in storage."
+msgstr ""
+"No se pudo arrancar ahora. Elige otro momento; los archivos siguen en "
+"storage."
+
+#: src/splent_io/splent_feature_lab_sessions/routes.py:144
+#, python-format
+msgid ""
+"Booking on %(where)s awaiting approval: it starts with the files of "
+"session %(num)s once approved."
+msgstr ""
+"Reserva en %(where)s pendiente de aprobación: arrancará con los archivos "
+"de la sesión %(num)s cuando se apruebe."
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_chip.html:10
 #, python-format
@@ -33,6 +56,22 @@ msgstr "Tu sesión está en marcha hasta las %(time)s"
 msgid "Your session"
 msgstr "Tu sesión"
 
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_end_form.html:4
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_end_form.html:5
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_end_form.html:9
+msgid "End session"
+msgstr "Terminar sesión"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_end_form.html:6
+msgid ""
+"The session stops now and its booking ends, so its memory is free for "
+"others. Your files are kept in storage/past-sessions/, to continue from "
+"them."
+msgstr ""
+"La sesión se para ahora y su reserva termina, así su memoria queda libre "
+"para otros. Tus archivos se guardan en storage/past-sessions/ para "
+"continuar desde ellos."
+
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:2
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:4
 msgid "No session here"
@@ -43,7 +82,8 @@ msgid "This console belongs to a booking that is not yours or is no longer on."
 msgstr "Esta consola es de una reserva que no es tuya o que ya no está en marcha."
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:6
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:7
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:57
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:9
 msgid "My bookings"
 msgstr "Mis reservas"
 
@@ -83,7 +123,7 @@ msgid "You"
 msgstr "Tú"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:62
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:65
 msgid "Model"
 msgstr "Modelo"
 
@@ -99,6 +139,94 @@ msgstr "Cómo lo ha pensado"
 #, python-format
 msgid "The model did not answer: %(why)s"
 msgstr "El modelo no ha respondido: %(why)s"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
+msgid "Sessions"
+msgstr "Sesiones"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:7
+msgid ""
+"A session starts by itself when one of your bookings begins: JupyterLab "
+"and, if you booked one, the model. Ending it ends the booking; your files"
+" are kept in storage/past-sessions/ and «Continue» picks the session up "
+"again."
+msgstr ""
+"Una sesión arranca sola cuando empieza una de tus reservas: JupyterLab y,"
+" si lo reservaste, el modelo. Terminarla termina la reserva; tus archivos"
+" se guardan en storage/past-sessions/ y «Continuar» retoma la sesión."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+msgid "Session"
+msgstr "Sesión"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+msgid "Machine"
+msgstr "Equipo"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+msgid "When"
+msgstr "Cuándo"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+msgid "Status"
+msgstr "Estado"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:19
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:30
+msgid "JupyterLab with the GPU"
+msgstr "JupyterLab con la GPU"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:20
+#, python-format
+msgid "%(gb)s GB of RAM"
+msgstr "%(gb)s GB de RAM"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:23
+msgid "Running"
+msgstr "En curso"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:23
+msgid "Ended"
+msgstr "Terminada"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:23
+#, python-format
+msgid "Files in %(folder)s"
+msgstr "Archivos en %(folder)s"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:27
+msgid "Open"
+msgstr "Abrir"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:38
+msgid ""
+"A new session starts now, for as long as this one lasted, with the files "
+"it left in your home."
+msgstr ""
+"Empieza una sesión nueva ahora, tan larga como esta, con los archivos que"
+" dejó en tu home."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:39
+msgid "Continue the session"
+msgstr "Continuar la sesión"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:39
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:41
+msgid "Continue"
+msgstr "Continuar"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:44
+msgid "Book again"
+msgstr "Reservar otra vez"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:54
+msgid "You have had no session yet."
+msgstr "Aún no has tenido ninguna sesión."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:56
+msgid "Book"
+msgstr "Reservar"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:2
 msgid "Session over"
@@ -117,24 +245,24 @@ msgstr "Una sesión solo funciona mientras dura su reserva: de %(start)s a %(end
 msgid "What you kept in your storage is still there."
 msgstr "Lo que guardaste en tu almacenamiento sigue ahí."
 
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:8
+msgid "All sessions"
+msgstr "Todas las sesiones"
+
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:92
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:95
 msgid "Ready"
 msgstr "Lista"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:92
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:95
 msgid "Failed"
 msgstr "Ha fallado"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:92
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:95
 msgid "Starting…"
 msgstr "Arrancando…"
-
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:30
-msgid "JupyterLab with the GPU"
-msgstr "JupyterLab con la GPU"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:30
 #, python-format
@@ -157,158 +285,107 @@ msgstr "La primera vez se descarga; puede tardar varios minutos."
 msgid "Notebooks, a terminal and your files, in the browser."
 msgstr "Cuadernos, una terminal y tus archivos, en el navegador."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:46
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:45
+#, python-format
+msgid "This session continues session %(num)s: its files are in your home."
+msgstr "Esta sesión continúa la sesión %(num)s: sus archivos están en tu home."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:45
+msgid ""
+"When it ends, the files of your home are kept in storage/past-sessions/ "
+"and you can continue from them."
+msgstr ""
+"Cuando termine, los archivos de tu home se guardan en storage/past-"
+"sessions/ y podrás continuar desde ellos."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:47
 msgid ""
 "A session runs on the first machine of the booking; using both machines "
 "together is not available yet."
-msgstr "La sesión funciona en la primera máquina de la reserva; usar las dos a la vez aún no está disponible."
+msgstr ""
+"La sesión funciona en la primera máquina de la reserva; usar las dos a la"
+" vez aún no está disponible."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:49
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:50
 msgid "Open JupyterLab"
 msgstr "Abrir JupyterLab"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:51
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:52
 msgid "Chat with the model"
 msgstr "Chatear con el modelo"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:58
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:61
 msgid "The API"
 msgstr "La API"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:59
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:62
 msgid ""
 "OpenAI-compatible. The key works only while your booking is on. Inside "
 "JupyterLab it is already set in OPENAI_BASE_URL, OPENAI_API_KEY and "
 "MODEL."
-msgstr "Compatible con OpenAI. La clave solo funciona mientras dura tu reserva. Dentro de JupyterLab ya está puesta en OPENAI_BASE_URL, OPENAI_API_KEY y MODEL."
+msgstr ""
+"Compatible con OpenAI. La clave solo funciona mientras dura tu reserva. "
+"Dentro de JupyterLab ya está puesta en OPENAI_BASE_URL, OPENAI_API_KEY y "
+"MODEL."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:60
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:63
 msgid "Base URL"
 msgstr "URL base"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:61
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:64
 msgid "Key"
 msgstr "Clave"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:79
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:82
 msgid "Your files"
 msgstr "Tus archivos"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:80
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:83
 #, python-format
 msgid ""
 "In JupyterLab, keep what you want to keep in the %(folder)s folder: it is"
 " your storage and it stays after the booking."
-msgstr "En JupyterLab, guarda lo que quieras conservar en la carpeta %(folder)s: es tu almacenamiento y se queda cuando acaba la reserva."
+msgstr ""
+"En JupyterLab, guarda lo que quieras conservar en la carpeta %(folder)s: "
+"es tu almacenamiento y se queda cuando acaba la reserva."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:81
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:84
 #, python-format
 msgid ""
-"%(folder)s holds the models already downloaded on the machine: you can load "
-"them, not save there."
+"%(folder)s holds the models already downloaded on the machine: you can "
+"load them, not save there."
 msgstr ""
-"%(folder)s tiene los modelos ya descargados en la máquina: puedes cargarlos, "
-"pero no guardar ahí."
+"%(folder)s tiene los modelos ya descargados en la máquina: puedes "
+"cargarlos, pero no guardar ahí."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:82
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:85
 #, python-format
 msgid ""
 "When the booking ends, at %(time)s, the rest of your home is copied to "
-"%(folder)s (caches and files over 2 GB are left out) and removed from the "
-"machine."
+"%(folder)s (caches and files over 2 GB are left out) and removed from the"
+" machine."
 msgstr ""
 "Cuando acabe la reserva, a las %(time)s, el resto de tu home se copia a "
-"%(folder)s (sin cachés ni archivos de más de 2 GB) y se borra de la máquina."
+"%(folder)s (sin cachés ni archivos de más de 2 GB) y se borra de la "
+"máquina."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:95
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:98
 msgid "Almost there: the API is opening."
 msgstr "Casi está: se está abriendo la API."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:96
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:99
 msgid "Preparing the GPU…"
 msgstr "Preparando la GPU…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:97
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:100
 msgid "Loading the model into memory…"
 msgstr "Cargando el modelo en memoria…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:98
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:101
 msgid "Downloading the model…"
 msgstr "Descargando el modelo…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:104
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:107
 msgid "Starting the model…"
 msgstr "Arrancando el modelo…"
 
-
-msgid "Sessions"
-msgstr "Sesiones"
-
-msgid "Book"
-msgstr "Reservar"
-
-msgid "Ended"
-msgstr "Terminada"
-
-msgid "End session"
-msgstr "Terminar sesión"
-
-msgid "You have had no session yet."
-msgstr "Aún no has tenido ninguna sesión."
-
-msgid "%(gb)s GB of RAM"
-msgstr "%(gb)s GB de RAM"
-
-msgid "Running"
-msgstr "En curso"
-
-msgid "Open"
-msgstr "Abrir"
-
-msgid "Book again"
-msgstr "Reservar otra vez"
-
-msgid "Machine"
-msgstr "Equipo"
-
-msgid "Session"
-msgstr "Sesión"
-
-msgid "Status"
-msgstr "Estado"
-
-msgid "All sessions"
-msgstr "Todas las sesiones"
-
-msgid "When"
-msgstr "Cuándo"
-
-msgid "A new session starts now, for as long as this one lasted, with the files it left in your home."
-msgstr "Empieza una sesión nueva ahora, tan larga como esta, con los archivos que dejó en tu home."
-
-msgid "A session starts by itself when one of your bookings begins: JupyterLab and, if you booked one, the model. Ending it ends the booking; your files are kept in storage/past-sessions/ and «Continue» picks the session up again."
-msgstr "Una sesión arranca sola cuando empieza una de tus reservas: JupyterLab y, si lo reservaste, el modelo. Terminarla termina la reserva; tus archivos se guardan en storage/past-sessions/ y «Continuar» retoma la sesión."
-
-msgid "Booking on %(where)s awaiting approval: it starts with the files of session %(num)s once approved."
-msgstr "Reserva en %(where)s pendiente de aprobación: arrancará con los archivos de la sesión %(num)s cuando se apruebe."
-
-msgid "Continue"
-msgstr "Continuar"
-
-msgid "Continue the session"
-msgstr "Continuar la sesión"
-
-msgid "Files in %(folder)s"
-msgstr "Archivos en %(folder)s"
-
-msgid "It could not start now. Pick another time; the files stay in storage."
-msgstr "No se pudo arrancar ahora. Elige otro momento; los archivos siguen en storage."
-
-msgid "The session stops now and its booking ends, so its memory is free for others. Your files are kept in storage/past-sessions/, to continue from them."
-msgstr "La sesión se para ahora y su reserva termina, así su memoria queda libre para otros. Tus archivos se guardan en storage/past-sessions/ para continuar desde ellos."
-
-msgid "This session continues session %(num)s: its files are in your home."
-msgstr "Esta sesión continúa la sesión %(num)s: sus archivos están en tu home."
-
-msgid "When it ends, the files of your home are kept in storage/past-sessions/ and you can continue from them."
-msgstr "Cuando termine, los archivos de tu home se guardan en storage/past-sessions/ y podrás continuar desde ellos."

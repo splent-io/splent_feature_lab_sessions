@@ -13,7 +13,7 @@ and nobody needs SSH. Everything stops when the booking ends.
 from splent_framework.blueprints.base_blueprint import create_blueprint
 from flask_babel import lazy_gettext as _l
 from splent_framework.hooks.template_hooks import register_template_hook
-from splent_framework.nav.menu_registry import register_menu_item
+from splent_framework.nav.menu_registry import register_menu_item, register_menu_section
 from splent_framework.services.service_locator import register_service
 
 from splent_io.splent_feature_lab_sessions.services import LabSessionService
@@ -33,14 +33,16 @@ def init_feature(app):
     from splent_io.splent_feature_lab_sessions.hooks import navbar_chip
 
     register_template_hook("layout.navbar.items", navbar_chip, order=90)
-    # Right after «My bookings»: the way in to the booking that is on now.
+    # In «My space», right after «My bookings»: the way in to the booking
+    # that is on now. reservations registers the same section.
+    register_menu_section("mine", _l("My space"), 150)
     register_menu_item(
         "lab_sessions_mine",
-        _l("Sessions"),
+        _l("My sessions"),
         endpoint="lab_sessions.mine",
         icon="terminal",
-        section="main",
-        order=32,
+        section="mine",
+        order=20,
         match="lab_sessions.",
     )
 
