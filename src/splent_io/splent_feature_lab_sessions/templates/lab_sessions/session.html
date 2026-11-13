@@ -1,0 +1,114 @@
+{% extends shell('app') %}
+
+{% block title %}{{ _('Your session') }}{% endblock %}
+
+{% macro badge(part, value) %}<span class="badge ls-badge" data-ls-part="{{ part }}" data-ls-state="{{ value }}">{% if value == 'ready' %}{{ _('Ready') }}{% elif value == 'failed' %}{{ _('Failed') }}{% else %}{{ _('Starting…') }}{% endif %}</span>{% endmacro %}
+
+{% block content %}
+<style nonce="{{ csp_nonce() }}">
+.ls { max-width: 52rem; }
+.ls-card { background: var(--s-surface, #fff); border: 1px solid var(--s-border, #dfe3ea); border-radius: .6rem; padding: 1.1rem 1.2rem; margin-bottom: 1rem; }
+.ls-card h2 { font-size: 1.05rem; font-weight: 600; margin: 0 0 .75rem; }
+.ls-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .55rem 0; border-bottom: 1px solid var(--s-border-light, #edf0f5); }
+.ls-row:last-of-type { border-bottom: 0; }
+.ls-row .ls-what b { display: block; }
+.ls-row .ls-what small { color: var(--s-text-secondary, #5b6678); }
+.ls-badge[data-ls-state="starting"] { background: #e8eef9; color: #1d4f9c; }
+.ls-badge[data-ls-state="ready"] { background: var(--s-success, #12805c); color: #fff; }
+.ls-badge[data-ls-state="failed"] { background: var(--s-danger, #c8323c); color: #fff; }
+.ls-detail { font-family: var(--bs-font-monospace); font-size: .75rem; color: var(--s-text-muted, #7a879b); margin-top: .2rem; word-break: break-all; }
+.ls-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.ls-field { display: flex; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.ls-field label { width: 6.5rem; flex: none; font-size: .85rem; color: var(--s-text-secondary, #5b6678); }
+.ls-field code { flex: 1; padding: .35rem .55rem; background: var(--s-surface-hover, #f4f6fa); border-radius: .35rem; font-size: .82rem; word-break: break-all; }
+.ls-example { background: #0f1724; color: #e3e8f0; border-radius: .45rem; padding: .8rem 1rem; font-size: .78rem; overflow-x: auto; margin: .5rem 0 0; }
+</style>
+
+<div class="ls" id="ls" data-state-url="{{ url_for('lab_sessions.state', reservation_id=reservation.id) }}">
+  <h1 class="h2 mb-1"><b>{{ _('Your session') }}</b></h1>
+  <p class="text-muted">{{ reservation.model if reservation.mode == 'model' else _('JupyterLab with the GPU') }} · {{ nodes_label(reservation.node_list) if nodes_label is defined else reservation.nodes }} · {{ _('%(gb)s GB', gb=reservation.memory_gb) }} · {{ _('until %(time)s', time=pretty(reservation.end, false)) }}</p>
+
+  <div class="ls-card">
+    <h2>{{ _('What is running') }}</h2>
+    {% if reservation.mode == 'model' %}
+    <div class="ls-row">
+      <div class="ls-what"><b>{{ _('The model') }}</b><small>{{ _('The first start downloads it; that can take several minutes.') }}</small>
+        <div class="ls-detail" data-ls-detail>{{ state.detail }}</div></div>
+      {{ badge('model', state.model) }}
+    </div>
+    {% endif %}
+    <div class="ls-row">
+      <div class="ls-what"><b>JupyterLab</b><small>{{ _('Notebooks, a terminal and your files, in the browser.') }}</small></div>
+      {{ badge('console', state.console) }}
+    </div>
+    {% if reservation.node_list|length > 1 %}
+    <p class="small text-muted mt-2 mb-0">{{ _('A session runs on the first machine of the booking; using both machines together is not available yet.') }}</p>
+    {% endif %}
+    <div class="ls-actions">
+      <a class="btn btn-primary{% if state.console != 'ready' %} disabled{% endif %}" data-ls-open="console" href="/console/{{ reservation.id }}/lab" target="_blank" rel="noopener">{{ _('Open JupyterLab') }}</a>
+      {% if reservation.mode == 'model' %}
+      <a class="btn btn-outline-primary{% if state.model != 'ready' %} disabled{% endif %}" data-ls-open="model" href="{{ url_for('lab_sessions.chat', reservation_id=reservation.id) }}">{{ _('Chat with the model') }}</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if reservation.mode == 'model' %}
+  <div class="ls-card">
+    <h2>{{ _('The API') }}</h2>
+    <p class="small text-muted">{{ _('OpenAI-compatible. The key works only while your booking is on. Inside JupyterLab it is already set in OPENAI_BASE_URL, OPENAI_API_KEY and MODEL.') }}</p>
+    <div class="ls-field"><label>{{ _('Base URL') }}</label><code>{{ base_url }}</code></div>
+    <div class="ls-field"><label>{{ _('Key') }}</label><code>{{ api_key }}</code></div>
+    <div class="ls-field"><label>{{ _('Model') }}</label><code>{{ reservation.model }}</code></div>
+<pre class="ls-example">curl {{ base_url }}/chat/completions \
+  -H "Authorization: Bearer {{ api_key }}" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "{{ reservation.model }}", "messages": [{"role": "user", "content": "Hola"}]}'</pre>
+<pre class="ls-example">from openai import OpenAI
+
+client = OpenAI(base_url="{{ base_url }}", api_key="{{ api_key }}")
+reply = client.chat.completions.create(
+    model="{{ reservation.model }}",
+    messages=[{"role": "user", "content": "Hola"}],
+)
+print(reply.choices[0].message.content)</pre>
+  </div>
+  {% endif %}
+
+  <div class="ls-card">
+    <h2>{{ _('Your files') }}</h2>
+    <p class="mb-1">{{ _('In JupyterLab, keep what you want to keep in the %(folder)s folder: it is your storage and it stays after the booking.', folder='<code>storage</code>'|safe) }}</p>
+    <p class="mb-1">{{ _('%(folder)s holds the models already downloaded on the machine (read only).', folder='<code>models</code>'|safe) }}</p>
+    <p class="mb-0 text-muted small">{{ _('Everything else is deleted when the booking ends, at %(time)s.', time=pretty(reservation.end, false)) }}</p>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ csp_nonce() }}">
+(function () {
+  var root = document.getElementById('ls');
+  if (!root) return;
+  var labels = {starting: {{ _('Starting…')|tojson }}, ready: {{ _('Ready')|tojson }}, failed: {{ _('Failed')|tojson }}};
+  function paint(part, value) {
+    if (!value) return;
+    var badge = root.querySelector('[data-ls-part="' + part + '"]');
+    if (badge) { badge.dataset.lsState = value; badge.textContent = labels[value] || value; }
+    var open = root.querySelector('[data-ls-open="' + part + '"]');
+    if (open) open.classList.toggle('disabled', value !== 'ready');
+  }
+  function tick() {
+    fetch(root.dataset.stateUrl, {credentials: 'same-origin', cache: 'no-store'})
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (s) {
+        if (!s) return;
+        if (s.over) { window.location.reload(); return; }
+        paint('model', s.model); paint('console', s.console);
+        var detail = root.querySelector('[data-ls-detail]');
+        if (detail) detail.textContent = s.model === 'ready' ? '' : (s.detail || '');
+      })
+      .catch(function () {});
+  }
+  setInterval(tick, 3000);
+})();
+</script>
+{% endblock %}

@@ -1,27 +1,39 @@
-"""
-Template hooks for splent_feature_lab_sessions.
+"""The way into a session from anywhere in the portal: a chip in the header
+while the person has one on, and the «Open session» button the bookings
+table draws through ``row_entry``."""
 
-Register hooks here to inject HTML into the product's layout slots.
-Only register layout.scripts if this feature has compiled frontend assets.
+from flask import render_template, url_for
+from flask_babel import gettext as _
+from flask_login import current_user
 
-Examples:
+from splent_io.splent_feature_lab_sessions.services import LabSessionService, utcnow
 
-    from splent_framework.hooks.template_hooks import register_template_hook
-    from flask import render_template, url_for
 
-    # Inject a sidebar fragment
-    def my_sidebar():
-        return render_template("hooks/sidebar_items.html")
+def _signed_in() -> bool:
+    return bool(current_user and current_user.is_authenticated)
 
-    register_template_hook("layout.authenticated_sidebar", my_sidebar)
 
-    # Inject the compiled JS bundle (only if assets/dist/ exists)
-    def lab_sessions_scripts():
-        return (
-            '<script src="'
-            + url_for("lab_sessions.assets", subfolder="dist", filename="splent_feature_lab_sessions.bundle.js")
-            + '"></script>'
-        )
+def navbar_chip():
+    if not _signed_in():
+        return ""
+    reservation = LabSessionService().running_of(current_user)
+    if reservation is None:
+        return ""
+    from splent_io.splent_feature_reservations import timeutil
 
-    register_template_hook("layout.scripts", lab_sessions_scripts)
-"""
+    return render_template(
+        "lab_sessions/_chip.html", reservation=reservation, pretty=timeutil.pretty
+    )
+
+
+def row_entry(reservation):
+    """{url, label} for a booking of the signed-in person that is on now."""
+    if not _signed_in() or reservation.user_id != current_user.id:
+        return None
+    now = utcnow()
+    if reservation.status != "confirmed" or not (reservation.start <= now < reservation.end):
+        return None
+    return {
+        "url": url_for("lab_sessions.session", reservation_id=reservation.id),
+        "label": _("Open session"),
+    }

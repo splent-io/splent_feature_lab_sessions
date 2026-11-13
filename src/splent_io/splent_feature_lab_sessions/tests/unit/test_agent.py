@@ -1,0 +1,103 @@
+"""The machine agent's decisions, without docker or a network."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+AGENT = Path(__file__).resolve().parents[2] / "agent" / "spark_sessions.py"
+
+
+@pytest.fixture(scope="module")
+def agent():
+    spec = importlib.util.spec_from_file_location("spark_sessions", AGENT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _session(**extra):
+    base = {"id": 7, "mode": "model", "model": "Qwen/Qwen3-8B", "user": "ana", "uid": None,
+            "model_port": 30007, "console_port": 45007, "api_key": "sk-spark-7-x",
+            "console_token": "t", "memory_gb": 40, "gpu_share": 0.3, "until": "2099-01-01T00:00:00Z"}
+    base.update(extra)
+    return base
+
+
+def test_the_sessions_url_comes_from_the_telemetry_one(agent):
+    assert agent.sessions_url("https://p.example/machines/api/telemetry", 2) == "https://p.example/sessions/api/node/2"
+
+
+def test_containers_by_session(agent):
+    assert agent.names_of(_session()) == ["spark-s7-lab", "spark-s7-model"]
+    assert agent.names_of(_session(model=None, mode="code")) == ["spark-s7-lab"]
+
+
+def test_parse_ps(agent):
+    out = "spark-s7-lab\t7\trunning\nspark-s7-model\t7\texited\nother\t\trunning\n"
+    present = agent.parse_ps(out)
+    assert present["spark-s7-lab"] == (7, True)
+    assert present["spark-s7-model"] == (7, False)
+    assert "other" not in present
+
+
+def test_plan_starts_what_is_missing_and_removes_what_is_over(agent):
+    present = {"spark-s3-lab": (3, True), "spark-s7-lab": (7, True)}
+    remove, start = agent.plan([_session()], present)
+    assert remove == ["spark-s3-lab"]
+    assert start == ["spark-s7-model"]
+
+
+def test_a_stopped_model_is_left_for_the_report(agent):
+    present = {"spark-s7-lab": (7, True), "spark-s7-model": (7, False)}
+    remove, start = agent.plan([_session()], present)
+    assert remove == [] and start == []
+
+
+def test_a_stopped_console_is_started_again(agent):
+    present = {"spark-s7-lab": (7, False), "spark-s7-model": (7, True)}
+    remove, start = agent.plan([_session()], present)
+    assert remove == ["spark-s7-lab"] and start == ["spark-s7-lab"]
+
+
+def test_until(agent):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 11, 13, tzinfo=timezone.utc)
+    over = _session(id=8, until="2000-01-01T00:00:00Z")
+    assert [s["id"] for s in agent.still_on([_session(), over], now)] == [7]
+
+
+def test_nothing_is_removed_before_the_portal_answers(agent, monkeypatch):
+    bot = agent.Agent({"SPARK_AGENT_NODE": "1", "SPARK_AGENT_TOKEN": "t",
+                       "SPARK_AGENT_URL": "http://p/machines/api/telemetry",
+                       "SPARK_SESSIONS_ADDRESS": "10.0.0.1"})
+    removed = []
+
+    def down(reports):
+        raise OSError("portal down")
+
+    monkeypatch.setattr(bot, "talk", down)
+    monkeypatch.setattr(agent, "present", lambda: {"spark-s3-lab": (3, True)})
+    monkeypatch.setattr(bot, "remove", removed.append)
+    monkeypatch.setattr(bot, "tidy", lambda ids: removed.append(ids))
+    assert bot.cycle([]) == []
+    assert removed == []
+
+
+def test_the_last_words_of_a_log(agent):
+    assert agent.last_words("a\n\nERROR boom\n") == "ERROR boom"
+    assert len(agent.last_words("x" * 1000)) <= 300
+
+
+def test_the_console_runs_under_its_booking(agent):
+    script = agent.lab_script(_session())
+    assert "--ServerApp.base_url=/console/7/" in script
+    assert "/lab/storage" in script
+
+
+def test_the_welcome_notebook_fits_the_booking(agent):
+    model = agent.welcome_notebook(_session())
+    code = agent.welcome_notebook(_session(mode="code", model=None))
+    assert "openai" in str(model) and "Qwen/Qwen3-8B" in str(model)
+    assert "torch" in str(code)

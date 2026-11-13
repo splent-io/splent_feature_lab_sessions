@@ -1,0 +1,132 @@
+{% extends shell('app') %}
+
+{% block title %}{{ _('Chat') }} · {{ reservation.model }}{% endblock %}
+
+{% block content %}
+<style nonce="{{ csp_nonce() }}">
+.lc { max-width: 52rem; display: flex; flex-direction: column; height: calc(100vh - 11rem); min-height: 24rem; }
+.lc-log { flex: 1; overflow-y: auto; border: 1px solid var(--s-border, #dfe3ea); border-radius: .6rem; background: var(--s-surface, #fff); padding: 1rem; }
+.lc-msg { margin-bottom: 1rem; }
+.lc-msg b { display: block; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--s-text-muted, #7a879b); margin-bottom: .2rem; }
+.lc-msg div { white-space: pre-wrap; word-wrap: break-word; line-height: 1.5; }
+.lc-msg.user div { color: var(--s-text, #1d2433); font-weight: 500; }
+.lc-msg .lc-think { font-size: .8rem; color: var(--s-text-muted, #7a879b); font-style: italic; margin-bottom: .3rem; }
+.lc-msg .lc-error { color: var(--s-danger, #c8323c); }
+.lc-form { display: flex; gap: .5rem; margin-top: .75rem; }
+.lc-form textarea { flex: 1; resize: none; }
+.lc-empty { color: var(--s-text-muted, #7a879b); text-align: center; margin-top: 3rem; }
+</style>
+
+<div class="d-flex flex-wrap align-items-end justify-content-between gap-2 mb-3">
+  <div>
+    <h1 class="h3 mb-0"><b>{{ reservation.model }}</b></h1>
+    <span class="text-muted small">{{ _('until %(time)s', time=pretty(reservation.end, false)) }}</span>
+  </div>
+  <div class="d-flex gap-2">
+    <button class="btn btn-outline-secondary btn-sm" type="button" id="lc-clear">{{ _('New chat') }}</button>
+    <a class="btn btn-outline-primary btn-sm" href="{{ url_for('lab_sessions.session', reservation_id=reservation.id) }}">{{ _('Back to the session') }}</a>
+  </div>
+</div>
+
+<div class="lc" id="lc" data-model="{{ reservation.model }}" data-key="{{ api_key }}">
+  <div class="lc-log" id="lc-log"><p class="lc-empty" id="lc-empty">{{ _('Ask the model anything.') }}</p></div>
+  <form class="lc-form" id="lc-form">
+    <textarea class="form-control" id="lc-input" rows="2" placeholder="{{ _('Write a message (Enter sends, Shift+Enter breaks the line)') }}"></textarea>
+    <button class="btn btn-primary" type="submit" id="lc-send">{{ _('Send') }}</button>
+  </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ csp_nonce() }}">
+(function () {
+  var root = document.getElementById('lc');
+  if (!root) return;
+  var log = document.getElementById('lc-log'), input = document.getElementById('lc-input');
+  var send = document.getElementById('lc-send'), form = document.getElementById('lc-form');
+  var T = {you: {{ _('You')|tojson }}, model: {{ _('Model')|tojson }}, thinking: {{ _('Thinking…')|tojson }},
+           failed: {{ _('The model did not answer: %(why)s', why='%(why)s')|tojson }}};
+  var history = [], busy = false;
+
+  function bubble(who, cls) {
+    var empty = document.getElementById('lc-empty');
+    if (empty) empty.remove();
+    var box = document.createElement('div');
+    box.className = 'lc-msg ' + cls;
+    var name = document.createElement('b'); name.textContent = who; box.appendChild(name);
+    log.appendChild(box);
+    return box;
+  }
+  function part(box, cls) {
+    var el = document.createElement('div'); if (cls) el.className = cls; box.appendChild(el); return el;
+  }
+  function scroll() { log.scrollTop = log.scrollHeight; }
+
+  async function ask(text) {
+    busy = true; send.disabled = true;
+    history.push({role: 'user', content: text});
+    part(bubble(T.you, 'user')).textContent = text;
+    var box = bubble(T.model, 'assistant');
+    var think = part(box, 'lc-think'); think.textContent = T.thinking;
+    var out = part(box), answer = '', reasoning = '';
+    scroll();
+    try {
+      var res = await fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + root.dataset.key},
+        body: JSON.stringify({model: root.dataset.model, messages: history, stream: true})
+      });
+      if (!res.ok || !res.body) throw new Error(res.status + ' ' + (await res.text()).slice(0, 200));
+      var reader = res.body.getReader(), decoder = new TextDecoder(), buffer = '';
+      while (true) {
+        var chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, {stream: true});
+        var lines = buffer.split('\n'); buffer = lines.pop();
+        lines.forEach(function (line) {
+          line = line.trim();
+          if (!line.startsWith('data:')) return;
+          var data = line.slice(5).trim();
+          if (data === '[DONE]') return;
+          try {
+            var delta = (JSON.parse(data).choices || [{}])[0].delta || {};
+            var r = delta.reasoning_content || delta.reasoning;
+            if (r) { reasoning += r; think.textContent = reasoning; }
+            if (delta.content) { answer += delta.content; out.textContent = answer; }
+          } catch (e) {}
+        });
+        scroll();
+      }
+      if (!reasoning) think.remove();
+      history.push({role: 'assistant', content: answer});
+    } catch (e) {
+      think.remove();
+      out.className = 'lc-error';
+      out.textContent = T.failed.replace('%(why)s', e.message);
+      history.pop();
+    }
+    busy = false; send.disabled = false; input.focus(); scroll();
+  }
+
+  form.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var text = input.value.trim();
+    if (!text || busy) return;
+    input.value = '';
+    ask(text);
+  });
+  input.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); form.requestSubmit(); }
+  });
+  document.getElementById('lc-clear').addEventListener('click', function () {
+    if (busy) return;
+    history = [];
+    log.innerHTML = '';
+    var p = document.createElement('p'); p.className = 'lc-empty'; p.id = 'lc-empty';
+    p.textContent = {{ _('Ask the model anything.')|tojson }};
+    log.appendChild(p);
+  });
+  input.focus();
+})();
+</script>
+{% endblock %}

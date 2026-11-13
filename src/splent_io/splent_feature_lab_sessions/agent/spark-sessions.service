@@ -1,0 +1,16 @@
+[Unit]
+Description=spark-sessions: runs the sessions of the portal's bookings
+After=network-online.target docker.service wg-quick@wg0.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/spark-agent.env
+EnvironmentFile=-/etc/spark-sessions.env
+ExecStart=/usr/bin/python3 /opt/spark-sessions/spark_sessions.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

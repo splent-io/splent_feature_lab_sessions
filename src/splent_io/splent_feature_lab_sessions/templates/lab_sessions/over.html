@@ -1,0 +1,8 @@
+{% extends shell('app') %}
+{% block title %}{{ _('Session over') }}{% endblock %}
+{% block content %}
+<h1 class="h2 mb-3"><b>{{ _('This booking is not on') }}</b></h1>
+<p>{{ _('A session runs only while its booking is on: from %(start)s to %(end)s.', start=pretty(reservation.start), end=pretty(reservation.end)) }}</p>
+<p>{{ _('What you kept in your storage is still there.') }}</p>
+<a class="btn btn-primary" href="{{ url_for('reservations.mine') }}">{{ _('My bookings') }}</a>
+{% endblock %}

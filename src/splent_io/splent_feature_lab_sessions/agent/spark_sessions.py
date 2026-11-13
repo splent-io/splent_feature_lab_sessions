@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""spark-sessions: runs on a machine what the portal says its bookings need.
+
+Standard library only, so it is copied as it is to each machine (it runs as
+root: it drives Docker). Every SPARK_SESSIONS_INTERVAL seconds (default 10)
+it posts to the portal how each session is doing and gets back the sessions
+that should be running on this machine. For each one it keeps two
+containers, labelled ``spark.session=<id>``:
+
+* ``spark-s<id>-model``: vLLM serving the booked model (model bookings
+  only), with the booking's API key, a share of the GPU memory matching the
+  booking, and the shared model cache /var/lib/spark-models.
+* ``spark-s<id>-lab``: JupyterLab for the owner, as the owner's uid, at
+  ``/console/<id>/``. ~/storage is the owner's folder in /almacen/home (it
+  stays), ~/models the shared cache (read only); the rest of the home lives
+  in /var/lib/spark-sessions/<id> and is deleted with the session.
+
+Both listen only on SPARK_SESSIONS_ADDRESS (the WireGuard address the
+portal's gateway reaches): nobody gets to them but through the portal.
+Containers of sessions that are no longer wanted are removed, and so is
+anything left past the end of its booking even if the portal cannot be
+reached.
+
+Configuration: /etc/spark-agent.env (SPARK_AGENT_NODE, SPARK_AGENT_URL,
+SPARK_AGENT_TOKEN, shared with spark-agent) and /etc/spark-sessions.env
+(SPARK_SESSIONS_ADDRESS and, optionally, HF_TOKEN for gated models,
+SPARK_SESSIONS_MAX_MODEL_LEN, the images). Secrets reach the containers
+through 0600 env files, never through the command line.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+VERSION = "1.0.0"
+ROOT = "/var/lib/spark-sessions"
+MODELS = "/var/lib/spark-models"
+STORAGE = "/almacen/home"
+LABEL = "spark.session"
+NOBODY_UID = 2999
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
+
+
+# -- pure parts (tested) ----------------------------------------------------
+
+
+def sessions_url(telemetry_url, node):
+    """The portal's sessions endpoint, next to the telemetry one."""
+    base = telemetry_url.split("/machines/api/telemetry")[0].rstrip("/")
+    return f"{base}/sessions/api/node/{node}"
+
+
+def parse_until(text):
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def still_on(sessions, now):
+    """The sessions whose booking has not ended at ``now``."""
+    out = []
+    for s in sessions:
+        until = parse_until(s.get("until"))
+        if until is None or until > now:
+            out.append(s)
+    return out
+
+
+def parse_ps(text):
+    """{name: (session id, running?)} from
+    docker ps -a --format '{{.Names}}\\t{{.Label "spark.session"}}\\t{{.State}}'."""
+    found = {}
+    for line in text.splitlines():
+        cells = line.split("\t")
+        if len(cells) >= 3 and cells[1].strip().isdigit():
+            found[cells[0].strip()] = (int(cells[1]), cells[2].strip() == "running")
+    return found
+
+
+def names_of(session):
+    """The containers a session should have."""
+    names = [f"spark-s{session['id']}-lab"]
+    if session.get("model"):
+        names.append(f"spark-s{session['id']}-model")
+    return names
+
+
+def plan(wanted, present):
+    """(names to remove, names to start): remove what no wanted session owns
+    and what has stopped, start what is missing. A model server that stopped
+    is not started again (it failed: the page says so)."""
+    expected = {}
+    for s in wanted:
+        for name in names_of(s):
+            expected[name] = s
+    remove = sorted(n for n in present if n not in expected)
+    start = []
+    for name in expected:
+        if name not in present:
+            start.append(name)
+        elif not present[name][1] and name.endswith("-lab"):
+            remove.append(name)
+            start.append(name)
+    return remove, sorted(start)
+
+
+def last_words(log_text):
+    """The line of a container's log worth showing: the last error, or the
+    last line."""
+    lines = [PREFIX.sub("", ANSI.sub("", l)).strip() for l in log_text.splitlines()]
+    lines = [l for l in lines if l]
+    for line in reversed(lines):
+        if re.search(r"\b\w*(Error|Exception)\b", line) and not line.startswith(("File ", "Traceback")):
+            return line[:300]
+    return lines[-1][:300] if lines else ""
+
+
+def welcome_notebook(session):
+    """A first notebook for the home: where things are and how to call the model."""
+    cells = [
+        "# Tu sesión en Spark\n\n"
+        "- **`storage/`** es tu carpeta personal: lo que guardes ahí se queda.\n"
+        "- **`models/`** son los modelos ya descargados en la máquina (solo lectura).\n"
+        "- Todo lo demás se borra cuando termina la reserva.",
+    ]
+    code = []
+    if session.get("model"):
+        cells.append(
+            f"## El modelo: `{session['model']}`\n\n"
+            "Ya están puestas `OPENAI_BASE_URL`, `OPENAI_API_KEY` y `MODEL`."
+        )
+        code.append(
+            "import os\nfrom openai import OpenAI\n\n"
+            "client = OpenAI()\n"
+            "reply = client.chat.completions.create(\n"
+            "    model=os.environ['MODEL'],\n"
+            "    messages=[{'role': 'user', 'content': 'Hola, ¿quién eres?'}],\n"
+            ")\nprint(reply.choices[0].message.content)"
+        )
+    else:
+        code.append("import torch\nprint(torch.cuda.is_available(), torch.cuda.get_device_name(0))")
+    nb_cells = [{"cell_type": "markdown", "metadata": {}, "source": c} for c in cells]
+    nb_cells += [
+        {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": c}
+        for c in code
+    ]
+    return {
+        "cells": nb_cells,
+        "metadata": {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"}},
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+
+
+def lab_script(session):
+    user = session["user"]
+    lines = [
+        "set -e",
+        "[ -d /lab/storage ] && ln -sfn /lab/storage \"$HOME/storage\" || true",
+        "ln -sfn /lab/models \"$HOME/models\"",
+    ]
+    if session.get("model"):
+        lines.append("python -c 'import openai' 2>/dev/null || pip install --user -q openai || true")
+    lines.append(
+        "exec jupyter lab --ip=0.0.0.0 --port=8888 --no-browser"
+        f" --ServerApp.base_url=/console/{session['id']}/"
+        " --ServerApp.root_dir=\"$HOME\" --ServerApp.allow_origin='*'"
+        " --ServerApp.allow_remote_access=True --ServerApp.trust_xheaders=True"
+        " --ServerApp.terminado_settings='{\"shell_command\": [\"/bin/bash\", \"-l\"]}'"
+    )
+    return "\n".join(lines)
+
+
+# -- the machine ------------------------------------------------------------
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def docker(*args, timeout=60):
+    try:
+        res = subprocess.run(
+            ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+        )
+        return res.returncode, res.stdout + res.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def present():
+    _, out = docker(
+        "ps", "-a", "--filter", f"label={LABEL}",
+        "--format", '{{.Names}}\t{{.Label "' + LABEL + '"}}\t{{.State}}',
+    )
+    return parse_ps(out)
+
+
+def write_env(path, values):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        for k, v in values.items():
+            if v:
+                fh.write(f"{k}={v}\n")
+
+
+class Agent:
+    def __init__(self, env):
+        self.node = int(env.get("SPARK_AGENT_NODE", "0") or 0)
+        self.url = env.get("SPARK_SESSIONS_URL") or sessions_url(env.get("SPARK_AGENT_URL", ""), self.node)
+        self.token = env.get("SPARK_AGENT_TOKEN", "")
+        self.address = env.get("SPARK_SESSIONS_ADDRESS", "")
+        self.hf_token = env.get("HF_TOKEN", "")
+        self.max_len = env.get("SPARK_SESSIONS_MAX_MODEL_LEN", "32768")
+        self.vllm_image = env.get("SPARK_SESSIONS_VLLM_IMAGE", "nvcr.io/nvidia/vllm:26.09-py3")
+        self.lab_image = env.get("SPARK_SESSIONS_LAB_IMAGE", "nvcr.io/nvidia/pytorch:26.09-py3")
+        self.interval = max(float(env.get("SPARK_SESSIONS_INTERVAL", "10") or 10), 3.0)
+        self.wanted = []
+        #: Nothing is removed before the portal has answered once: a machine
+        #: that boots while the portal is down keeps its sessions.
+        self.heard = False
+
+    # portal
+
+    def talk(self, reports):
+        body = json.dumps({"sessions": reports}).encode()
+        req = urllib.request.Request(
+            self.url, data=body, method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.token}",
+                "User-Agent": f"spark-sessions/{VERSION}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=8) as res:
+            return json.loads(res.read() or b"{}").get("sessions") or []
+
+    # containers
+
+    def folder(self, session):
+        return os.path.join(ROOT, str(int(session["id"])))
+
+    def start(self, name, session):
+        sid = int(session["id"])
+        folder = self.folder(session)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        common = ["run", "-d", "--name", name, "--label", f"{LABEL}={sid}", "--restart", "no"]
+        if name.endswith("-model"):
+            env_file = os.path.join(folder, "model.env")
+            write_env(env_file, {"VLLM_API_KEY": session["api_key"], "HF_TOKEN": self.hf_token})
+            args = common + [
+                "--device", "nvidia.com/gpu=all", "--ipc=host",
+                "--env-file", env_file,
+                "-v", f"{MODELS}:/root/.cache/huggingface",
+                "-p", f"{self.address}:{int(session['model_port'])}:8000",
+                self.vllm_image,
+                "vllm", "serve", session["model"],
+                "--served-model-name", session["model"],
+                "--gpu-memory-utilization", str(session["gpu_share"]),
+                "--max-model-len", str(self.max_len),
+            ]
+        else:
+            user = session["user"]
+            uid = int(session.get("uid") or NOBODY_UID)
+            home = os.path.join(folder, "home")
+            fresh = not os.path.isdir(home)
+            os.makedirs(home, exist_ok=True)
+            os.chown(folder, 0, 0)
+            os.chmod(folder, 0o711)
+            os.chown(home, uid, uid)
+            os.chmod(home, 0o700)
+            if fresh:
+                notebook = os.path.join(home, "Bienvenida.ipynb")
+                with open(notebook, "w", encoding="utf-8") as fh:
+                    json.dump(welcome_notebook(session), fh, ensure_ascii=False, indent=1)
+                os.chown(notebook, uid, uid)
+            env_file = os.path.join(folder, "lab.env")
+            values = {
+                "HOME": f"/home/{user}",
+                "USER": user,
+                "JUPYTER_TOKEN": session["console_token"],
+                "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            }
+            if session.get("model"):
+                values.update(
+                    {
+                        "OPENAI_BASE_URL": f"http://{self.address}:{int(session['model_port'])}/v1",
+                        "OPENAI_API_KEY": session["api_key"],
+                        "MODEL": session["model"],
+                    }
+                )
+            write_env(env_file, values)
+            args = common + [
+                "--user", f"{uid}:{uid}",
+                "--env-file", env_file,
+                "-w", f"/home/{user}",
+                "-v", f"{home}:/home/{user}",
+                "-v", f"{MODELS}/hub:/lab/models:ro",
+                "-p", f"{self.address}:{int(session['console_port'])}:8888",
+                "--shm-size", "8g",
+            ]
+            own = os.path.join(STORAGE, user)
+            if session.get("uid") and os.path.isdir(own):
+                # Only the owner's folder: the others' names stay unseen.
+                args += ["-v", f"{own}:/lab/storage"]
+            if session.get("mode") == "code":
+                args += ["--device", "nvidia.com/gpu=all", "--memory", f"{max(int(session['memory_gb']), 4)}g"]
+            else:
+                args += ["--memory", "16g"]
+            args += [self.lab_image, "bash", "-c", lab_script(session)]
+        code, out = docker(*args, timeout=120)
+        if code != 0:
+            log(f"spark-sessions: could not start {name}: {out.strip()[-300:]}")
+        else:
+            log(f"spark-sessions: started {name}")
+
+    def remove(self, name):
+        docker("rm", "-f", name)
+        log(f"spark-sessions: removed {name}")
+
+    def tidy(self, wanted_ids):
+        """Delete the folders of sessions that are over."""
+        try:
+            entries = os.listdir(ROOT)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.isdigit() and int(entry) not in wanted_ids:
+                shutil.rmtree(os.path.join(ROOT, entry), ignore_errors=True)
+                log(f"spark-sessions: deleted the files of session {entry}")
+
+    # health
+
+    def http_ok(self, url, headers=None):
+        req = urllib.request.Request(url, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=3) as res:
+                return 200 <= res.status < 300
+        except (urllib.error.URLError, OSError, ValueError):
+            return False
+
+    def report(self, session, containers):
+        sid = int(session["id"])
+        out = {"id": sid, "model": None, "console": "starting", "detail": ""}
+        lab = containers.get(f"spark-s{sid}-lab")
+        if lab and lab[1] and self.http_ok(
+            f"http://{self.address}:{int(session['console_port'])}/console/{sid}/api/status",
+            {"Authorization": f"token {session['console_token']}"},
+        ):
+            out["console"] = "ready"
+        if session.get("model"):
+            name = f"spark-s{sid}-model"
+            model = containers.get(name)
+            if model and not model[1]:
+                out["model"] = "failed"
+                out["detail"] = last_words(docker("logs", "--tail", "60", name)[1])
+            elif model and self.http_ok(f"http://{self.address}:{int(session['model_port'])}/health"):
+                out["model"] = "ready"
+            else:
+                out["model"] = "starting"
+                if model:
+                    out["detail"] = last_words(docker("logs", "--tail", "5", name)[1])
+        return out
+
+    # the loop
+
+    def cycle(self, reports):
+        try:
+            self.wanted = self.talk(reports)
+            self.heard = True
+        except Exception as e:  # keep what we had: the portal comes back
+            log(f"spark-sessions: the portal did not answer ({type(e).__name__})")
+        wanted = still_on(self.wanted, datetime.now(timezone.utc))
+        containers = present()
+        if not self.heard:
+            return []
+        remove, start = plan(wanted, containers)
+        by_name = {n: s for s in wanted for n in names_of(s)}
+        for name in remove:
+            self.remove(name)
+        for name in start:
+            self.start(name, by_name[name])
+        self.tidy({int(s["id"]) for s in wanted})
+        containers = present()
+        return [self.report(s, containers) for s in wanted]
+
+    def run(self):
+        if self.node < 1 or not self.token or not self.address or "/sessions/api/node/" not in self.url:
+            log("spark-sessions: set SPARK_AGENT_NODE, SPARK_AGENT_URL, SPARK_AGENT_TOKEN and SPARK_SESSIONS_ADDRESS")
+            return 2
+        os.makedirs(ROOT, mode=0o711, exist_ok=True)
+        log(f"spark-sessions {VERSION}: node {self.node} -> {self.url} every {self.interval:g}s, on {self.address}")
+        reports = []
+        while True:
+            started = time.monotonic()
+            try:
+                reports = self.cycle(reports)
+            except Exception as e:  # keep going whatever happens
+                log(f"spark-sessions: {type(e).__name__}: {e}")
+            time.sleep(max(self.interval - (time.monotonic() - started), 1.0))
+
+
+if __name__ == "__main__":
+    sys.exit(Agent(os.environ).run())

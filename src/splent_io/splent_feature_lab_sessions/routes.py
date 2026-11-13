@@ -1,7 +1,178 @@
-from flask import render_template
+"""The session page, its live state, the chat, the gateway's question and
+the endpoint the machines' agents talk to."""
+
+import hmac
+import json
+
+from flask import (
+    abort,
+    current_app,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    url_for,
+)
+from flask_login import current_user, login_required
+from splent_framework.managers.csrf_manager import exempt
+from splent_framework.services.service_locator import service_proxy
+
 from splent_io.splent_feature_lab_sessions import lab_sessions_bp
+from splent_io.splent_feature_lab_sessions.services import api_key, utcnow
+
+sessions = service_proxy("LabSessionService")
+
+MAX_BODY = 64 * 1024
 
 
-@lab_sessions_bp.route("/lab_sessions", methods=["GET"])
-def index():
-    return render_template("lab_sessions/index.html")
+def _helpers():
+    from splent_io.splent_feature_reservations import timeutil
+    from splent_io.splent_feature_reservations.services import nodes_label
+
+    return {"pretty": timeutil.pretty, "nodes_label": nodes_label}
+
+
+def _no_store(response):
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _mine_on_now(reservation_id):
+    """The signed-in person's booking ``reservation_id`` if it is on now;
+    404 when it is not theirs, the bookings page once it is over."""
+    from splent_io.splent_feature_reservations.models import Reservation
+    from splent_framework.db import db
+
+    reservation = db.session.get(Reservation, reservation_id)
+    if reservation is None or reservation.user_id != current_user.id:
+        abort(404)
+    now = utcnow()
+    if reservation.status != "confirmed" or not (reservation.start <= now < reservation.end):
+        return reservation, False
+    return reservation, True
+
+
+@lab_sessions_bp.route("/sessions", methods=["GET"])
+@login_required
+def mine():
+    reservation = sessions.running_of(current_user)
+    if reservation is None:
+        return redirect(url_for("reservations.mine"))
+    return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>", methods=["GET"])
+@login_required
+def session(reservation_id):
+    reservation, on = _mine_on_now(reservation_id)
+    if not on:
+        return render_template("lab_sessions/over.html", reservation=reservation, **_helpers()), 410
+    return _no_store(
+        make_response(
+            render_template(
+                "lab_sessions/session.html",
+                reservation=reservation,
+                state=sessions.state_of(reservation),
+                api_key=api_key(reservation.id) if reservation.mode == "model" else None,
+                base_url=request.host_url.rstrip("/") + "/v1",
+                **_helpers(),
+            )
+        )
+    )
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>/state", methods=["GET"])
+@login_required
+def state(reservation_id):
+    reservation, on = _mine_on_now(reservation_id)
+    if not on:
+        return _no_store(jsonify(over=True))
+    return _no_store(jsonify(over=False, **sessions.state_of(reservation)))
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>/chat", methods=["GET"])
+@login_required
+def chat(reservation_id):
+    reservation, on = _mine_on_now(reservation_id)
+    if not on:
+        return render_template("lab_sessions/over.html", reservation=reservation, **_helpers()), 410
+    if reservation.mode != "model":
+        return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
+    return _no_store(
+        make_response(
+            render_template(
+                "lab_sessions/chat.html",
+                reservation=reservation,
+                api_key=api_key(reservation.id),
+                **_helpers(),
+            )
+        )
+    )
+
+
+@lab_sessions_bp.route("/sessions/blocked", methods=["GET"])
+def blocked():
+    """Where the gateway sends a browser it would not let into a console:
+    back to the session page while it starts, the bookings page otherwise."""
+    from splent_io.splent_feature_lab_sessions.services import CONSOLE_PATH
+
+    if not current_user.is_authenticated:
+        return redirect(url_for("auth.login", next=request.args.get("uri") or None))
+    match = CONSOLE_PATH.match(request.args.get("uri") or "")
+    if match:
+        reservation = sessions.running_of(current_user)
+        if reservation is not None and reservation.id == int(match.group(1)):
+            return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
+    return render_template("lab_sessions/blocked.html"), 403
+
+
+@lab_sessions_bp.route("/sessions/gate", methods=["GET"])
+@exempt
+def gate():
+    """Asked by the gateway (nginx auth_request) before it forwards a
+    request to a machine. The answer's headers say where to and with what."""
+    status, upstream, authorization = sessions.gate(
+        request.headers.get("X-Original-URI", ""),
+        current_user,
+        request.headers.get("Authorization", ""),
+    )
+    response = make_response("", 200 if status == 200 else (401 if status == 401 else 403))
+    if status == 200:
+        response.headers["X-Gate-Upstream"] = upstream
+        response.headers["X-Gate-Authorization"] = authorization
+    else:
+        response.headers["X-Gate-Reason"] = {401: "auth", 403: "forbidden", 409: "starting"}.get(status, "none")
+    return _no_store(response)
+
+
+def _agent_allowed():
+    token = current_app.config.get("NODE_MONITOR_TOKEN") or ""
+    if not token:
+        return jsonify(error="sessions are off"), 503
+    scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(value.strip().encode(), token.encode()):
+        return jsonify(error="bad token"), 401
+    return None
+
+
+@lab_sessions_bp.route("/sessions/api/node/<int:node>", methods=["GET", "POST"])
+@exempt
+def agent(node):
+    """The agent of machine ``node``: POST what runs ({"sessions": [...]}),
+    get back what should run. Same token as the readings (node_monitor)."""
+    refused = _agent_allowed()
+    if refused:
+        return refused
+    if request.method == "POST":
+        if (request.content_length or 0) > MAX_BODY:
+            return jsonify(error="too large"), 413
+        raw = request.get_data(cache=False)
+        if len(raw) > MAX_BODY:
+            return jsonify(error="too large"), 413
+        try:
+            payload = json.loads(raw or b"{}")
+        except ValueError:
+            return jsonify(error="bad json"), 400
+        sessions.record(node, payload.get("sessions") if isinstance(payload, dict) else None)
+    return _no_store(jsonify(sessions=sessions.wanted(node)))

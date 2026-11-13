@@ -1,25 +1,23 @@
-"""
-lab_sessions feature configuration.
+"""lab_sessions feature configuration.
 
-Reads this feature's environment variables into Flask app.config, which is
-what templates and services see.
+LAB_SESSIONS_NODE_ADDRESSES: the address the portal's gateway reaches each
+machine at, in machine order (the WireGuard tunnel: 10.200.0.11 for the
+first, 10.200.0.12 for the second). Each session listens on that address
+only, on a port derived from the booking (see ``ports``).
 
-Every variable read here belongs under [tool.splent.config] in
-pyproject.toml as well, with the same default. That block is how a product
-learns the knob exists and what happens if it leaves it alone, and the two
-disagreeing means behaviour depends on whether product:env --merge has run.
-
-To regenerate from source code: splent feature:inject-config splent_feature_lab_sessions
+LAB_SESSIONS_MACHINE_GB: the memory one machine gives a model server, the
+share vLLM is told to take is the booking's GB over this.
 """
 
-# Used once the feature reads environment variables below.
-import os  # noqa: F401
+import os
 
 
 def inject_config(app):
     app.config.update(
         {
-            # Add your feature's env vars here, e.g.:
-            # "LAB_SESSIONS_PATH": os.getenv("LAB_SESSIONS_PATH", "lab_sessions"),
+            "LAB_SESSIONS_NODE_ADDRESSES": os.getenv(
+                "LAB_SESSIONS_NODE_ADDRESSES", "10.200.0.11,10.200.0.12"
+            ),
+            "LAB_SESSIONS_MACHINE_GB": os.getenv("LAB_SESSIONS_MACHINE_GB", "128"),
         }
     )

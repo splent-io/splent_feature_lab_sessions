@@ -1,0 +1,16 @@
+# Add to the product's deploy (docker-compose.override.yml): the gateway takes
+# the public port and the portal moves behind it, on the loopback.
+services:
+  spark_ui_web_deploy:
+    ports: !override
+      - 127.0.0.1:5745:5000
+  spark_ui_gateway:
+    image: nginx:1.29-alpine
+    container_name: spark_ui_gateway
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./gateway:/etc/nginx/gateway:ro
+    depends_on:
+      - spark_ui_web_deploy

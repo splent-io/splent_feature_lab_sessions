@@ -1,14 +1,33 @@
+"""lab_sessions: what runs on a machine while a booking is on, and the way
+in from the browser.
+
+While a confirmed booking is on, its machine runs a JupyterLab for its owner
+and, for a model booking, the model behind an OpenAI-compatible API. An
+agent on each machine (``agent/spark_sessions.py``) asks the portal what
+should run and reports how it goes. The portal's gateway (``gateway/``)
+forwards ``/console/<id>/`` and ``/v1/`` to the machine only while the
+booking is on and only for its owner, so nobody reaches a machine directly
+and nobody needs SSH. Everything stops when the booking ends.
+"""
+
+from flask_babel import lazy_gettext as _l
 from splent_framework.blueprints.base_blueprint import create_blueprint
+from splent_framework.hooks.template_hooks import register_template_hook
 from splent_framework.services.service_locator import register_service
 
-from splent_io.splent_feature_lab_sessions.services import LabSessionsService
+from splent_io.splent_feature_lab_sessions.services import LabSessionService
 
 lab_sessions_bp = create_blueprint(__name__)
 
 
 def init_feature(app):
-    register_service(app, "LabSessionsService", LabSessionsService)
+    register_service(app, "LabSessionService", LabSessionService)
+    from splent_io.splent_feature_lab_sessions.hooks import navbar_chip
+
+    register_template_hook("layout.navbar.items", navbar_chip, order=90)
 
 
 def inject_context_vars(app):
-    return {}
+    from splent_io.splent_feature_lab_sessions.hooks import row_entry
+
+    return {"row_entry": row_entry}

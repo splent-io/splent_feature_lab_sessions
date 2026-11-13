@@ -1,12 +1,297 @@
-"""
-Functional tests for splent_feature_lab_sessions.
+"""Sessions: what the agents are told, what they report, the gate the
+gateway asks and the pages the owner sees."""
 
-Functional tests use Flask's test client to exercise full HTTP
-request/response cycles (GET, POST, redirects, rendered HTML).
-"""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from splent_framework.db import db
+from splent_framework.helpers.test_helpers_auth import login
+from splent_io.splent_feature_auth.models import User
+from splent_io.splent_feature_lab_sessions.services import (
+    api_key,
+    booking_of_key,
+    console_token,
+    ports,
+)
+from splent_io.splent_feature_reservations.models import (
+    CANCELLED,
+    CONFIRMED,
+    Reservation,
+)
+
+TOKEN = "agent-token-for-tests"
 
 
-def test_index_is_reachable(test_client):
-    """Verify the feature index route exists (200 if public, 302 if login required)."""
-    response = test_client.get("/lab_sessions")
-    assert response.status_code in (200, 302)
+@pytest.fixture(autouse=True)
+def two_sparks(test_app, monkeypatch):
+    for key, value in {
+        "RESERVATIONS_NODES": "Spark 1,Spark 2",
+        "RESERVATIONS_NODE_MEMORY_GB": 110,
+        "NODE_MONITOR_TOKEN": TOKEN,
+        "LAB_SESSIONS_NODE_ADDRESSES": "10.200.0.11,10.200.0.12",
+        "LAB_SESSIONS_MACHINE_GB": "128",
+    }.items():
+        monkeypatch.setitem(test_app.config, key, value)
+
+
+def _now():
+    return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def _user(client, email):
+    with client.application.app_context():
+        user = User(email=email, active=True, role="user")
+        user.set_password("test1234")
+        db.session.add(user)
+        db.session.commit()
+        return user.id
+
+
+def _booking(client, user_id, *, mode="model", nodes="1", gb=40, starts=-1, hours=3, status=CONFIRMED):
+    with client.application.app_context():
+        start = _now() + timedelta(hours=starts)
+        r = Reservation(
+            user_id=user_id,
+            model="Qwen/Qwen3-8B" if mode == "model" else "PyTorch",
+            memory_gb=gb,
+            mode=mode,
+            nodes=nodes,
+            start=start,
+            end=start + timedelta(hours=hours),
+            status=status,
+        )
+        db.session.add(r)
+        db.session.commit()
+        return r.id
+
+
+def _agent(client, node, sessions=None, token=TOKEN):
+    headers = {"Authorization": f"Bearer {token}"}
+    if sessions is None:
+        return client.get(f"/sessions/api/node/{node}", headers=headers)
+    return client.post(f"/sessions/api/node/{node}", json={"sessions": sessions}, headers=headers)
+
+
+def _gate(client, uri, authorization=None):
+    headers = {"X-Original-URI": uri}
+    if authorization:
+        headers["Authorization"] = authorization
+    return client.get("/sessions/gate", headers=headers)
+
+
+def _ready(client, rid, node=1, model="ready", console="ready"):
+    return _agent(client, node, [{"id": rid, "model": model, "console": console}])
+
+
+# -- the agents -------------------------------------------------------------
+
+
+def test_the_agent_needs_the_token(test_client):
+    assert test_client.get("/sessions/api/node/1").status_code == 401
+    assert _agent(test_client, 1, token="wrong").status_code == 401
+
+
+def test_sessions_are_off_without_a_token(test_client, test_app, monkeypatch):
+    monkeypatch.setitem(test_app.config, "NODE_MONITOR_TOKEN", "")
+    assert _agent(test_client, 1).status_code == 503
+
+
+def test_a_booking_on_now_runs_on_its_first_machine(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, nodes="2,1", gb=64)
+    _booking(test_client, ana, starts=2)  # not yet
+    _booking(test_client, ana, status=CANCELLED)
+
+    assert _agent(test_client, 1).get_json() == {"sessions": []}
+    [session] = _agent(test_client, 2).get_json()["sessions"]
+    model_port, console_port = ports(rid)
+    assert session["id"] == rid and session["model"] == "Qwen/Qwen3-8B"
+    assert session["model_port"] == model_port and session["console_port"] == console_port
+    assert session["user"] == "ana" and session["uid"] is None
+    assert session["gpu_share"] == round(32 / 128, 3)
+    with test_client.application.app_context():
+        assert session["api_key"] == api_key(rid)
+        assert session["console_token"] == console_token(rid)
+    assert session["until"].endswith("Z")
+
+
+def test_code_on_the_gpu_runs_no_model(test_client):
+    ana = _user(test_client, "ana@us.es")
+    _booking(test_client, ana, mode="code")
+    [session] = _agent(test_client, 1).get_json()["sessions"]
+    assert session["model"] is None and session["api_key"] is None
+    assert session["model_port"] is None and session["console_port"]
+
+
+def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    assert test_client.get(f"/sessions/{rid}/state").get_json()["model"] == "starting"
+
+    _agent(test_client, 1, [{"id": rid, "model": "starting", "console": "ready", "detail": "Loading weights\x07 50%"}])
+    state = test_client.get(f"/sessions/{rid}/state").get_json()
+    assert state == {"over": False, "model": "starting", "console": "ready", "detail": "Loading weights 50%", "seen": True}
+
+    _ready(test_client, rid)
+    assert test_client.get(f"/sessions/{rid}/state").get_json()["model"] == "ready"
+
+
+def test_reports_about_other_machines_or_bookings_are_ignored(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, nodes="1")
+    _agent(test_client, 2, [{"id": rid, "model": "ready", "console": "ready"}, {"id": 999, "console": "ready"}, "rubbish"])
+    login(test_client, "ana@us.es", "test1234")
+    assert test_client.get(f"/sessions/{rid}/state").get_json()["seen"] is False
+
+
+def test_the_agent_gets_a_bad_body_refused(test_client):
+    r = test_client.post("/sessions/api/node/1", data="{not json", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 400
+
+
+# -- the gate ---------------------------------------------------------------
+
+
+def test_the_console_is_its_owners_only_and_only_once_ready(test_client):
+    ana = _user(test_client, "ana@us.es")
+    _user(test_client, "bea@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    uri = f"/console/{rid}/lab?reset"
+
+    assert _gate(test_client, uri).status_code == 401
+
+    login(test_client, "bea@us.es", "test1234")
+    assert _gate(test_client, uri).status_code == 403
+    test_client.get("/logout")
+
+    login(test_client, "ana@us.es", "test1234")
+    starting = _gate(test_client, uri)
+    assert starting.status_code == 403 and starting.headers["X-Gate-Reason"] == "starting"
+
+    _ready(test_client, rid, model=None)
+    ok = _gate(test_client, uri)
+    assert ok.status_code == 200
+    assert ok.headers["X-Gate-Upstream"] == f"10.200.0.11:{ports(rid)[1]}"
+    with test_client.application.app_context():
+        assert ok.headers["X-Gate-Authorization"] == f"token {console_token(rid)}"
+    assert ok.headers["Cache-Control"] == "no-store"
+
+
+def test_the_console_closes_when_the_booking_ends(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    _ready(test_client, rid, model=None)
+    login(test_client, "ana@us.es", "test1234")
+    assert _gate(test_client, f"/console/{rid}/").status_code == 200
+    with test_client.application.app_context():
+        r = db.session.get(Reservation, rid)
+        r.end = _now() - timedelta(minutes=1)
+        db.session.commit()
+    assert _gate(test_client, f"/console/{rid}/").status_code == 403
+    assert _agent(test_client, 1).get_json() == {"sessions": []}
+
+
+def test_the_api_takes_the_bookings_key_and_nothing_else(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    with test_client.application.app_context():
+        key = api_key(rid)
+    assert _gate(test_client, "/v1/models").status_code == 401
+    assert _gate(test_client, "/v1/models", f"Bearer sk-spark-{rid}-{'0' * 40}").status_code == 401
+    assert _gate(test_client, "/v1/models", f"Bearer {key}").headers["X-Gate-Reason"] == "starting"
+
+    _ready(test_client, rid)
+    ok = _gate(test_client, "/v1/chat/completions", f"Bearer {key}")
+    assert ok.status_code == 200
+    assert ok.headers["X-Gate-Upstream"] == f"10.200.0.11:{ports(rid)[0]}"
+    assert ok.headers["X-Gate-Authorization"] == f"Bearer {key}"
+
+
+def test_a_key_stops_working_when_its_booking_is_cancelled(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    _ready(test_client, rid)
+    with test_client.application.app_context():
+        key = api_key(rid)
+        db.session.get(Reservation, rid).status = CANCELLED
+        db.session.commit()
+    assert _gate(test_client, "/v1/models", f"Bearer {key}").status_code == 403
+
+
+def test_the_gate_opens_nothing_else(test_client):
+    ana = _user(test_client, "ana@us.es")
+    login(test_client, "ana@us.es", "test1234")
+    _booking(test_client, ana)
+    assert _gate(test_client, "/admin").status_code == 403
+    assert _gate(test_client, "").status_code == 403
+
+
+def test_keys_are_tied_to_their_booking(test_client):
+    with test_client.application.app_context():
+        assert booking_of_key(api_key(7)) == 7
+        assert booking_of_key(api_key(7).replace("sk-spark-7-", "sk-spark-8-")) is None
+        assert booking_of_key("sk-other") is None
+        assert console_token(7) != console_token(8)
+
+
+# -- the pages --------------------------------------------------------------
+
+
+def test_the_session_page_has_the_way_in(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    with test_client.application.app_context():
+        assert api_key(rid) in html
+    assert f"/console/{rid}/" in html and f"/sessions/{rid}/chat" in html
+    assert test_client.get("/sessions").headers["Location"].endswith(f"/sessions/{rid}")
+    assert test_client.get(f"/sessions/{rid}/chat").status_code == 200
+
+
+def test_nobody_sees_someone_elses_session(test_client):
+    ana = _user(test_client, "ana@us.es")
+    _user(test_client, "bea@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "bea@us.es", "test1234")
+    assert test_client.get(f"/sessions/{rid}").status_code == 404
+    assert test_client.get(f"/sessions/{rid}/state").status_code == 404
+
+
+def test_a_finished_booking_says_so(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, starts=-4, hours=1)
+    login(test_client, "ana@us.es", "test1234")
+    assert test_client.get(f"/sessions/{rid}").status_code == 410
+    assert test_client.get(f"/sessions/{rid}/state").get_json() == {"over": True}
+    assert test_client.get("/sessions").headers["Location"].endswith("/my-bookings")
+
+
+def test_code_bookings_have_no_chat(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "sk-spark-" not in html
+    assert test_client.get(f"/sessions/{rid}/chat").headers["Location"].endswith(f"/sessions/{rid}")
+
+
+def test_a_refused_console_goes_back_to_where_it_makes_sense(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    out = test_client.get(f"/sessions/blocked?uri=/console/{rid}/lab")
+    assert out.status_code == 302 and "/login" in out.headers["Location"]
+    login(test_client, "ana@us.es", "test1234")
+    back = test_client.get(f"/sessions/blocked?uri=/console/{rid}/lab")
+    assert back.headers["Location"].endswith(f"/sessions/{rid}")
+    assert test_client.get("/sessions/blocked?uri=/console/99999/").status_code == 403
+
+
+def test_the_bookings_table_and_the_header_lead_to_the_session(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get("/my-bookings").get_data(as_text=True)
+    assert html.count(f'href="/sessions/{rid}"') >= 2

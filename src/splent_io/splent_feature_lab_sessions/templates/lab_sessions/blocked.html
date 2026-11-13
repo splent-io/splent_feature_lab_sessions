@@ -1,0 +1,7 @@
+{% extends shell('app') %}
+{% block title %}{{ _('No session here') }}{% endblock %}
+{% block content %}
+<h1 class="h2 mb-3"><b>{{ _('No session here') }}</b></h1>
+<p>{{ _('This console belongs to a booking that is not yours or is no longer on.') }}</p>
+<a class="btn btn-primary" href="{{ url_for('reservations.mine') }}">{{ _('My bookings') }}</a>
+{% endblock %}

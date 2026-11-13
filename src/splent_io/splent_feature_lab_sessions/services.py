@@ -1,7 +1,268 @@
-from splent_io.splent_feature_lab_sessions.repositories import LabSessionsRepository
+"""Sessions: what runs on a machine while a booking is on.
+
+The booking is the source of truth. While a confirmed booking is on, its
+first machine runs a JupyterLab for its owner and, for a model booking, a
+vLLM server with the model. The machine's agent asks ``wanted(node)`` every
+few seconds, starts what is missing, removes what is no longer wanted and
+reports back with ``record``; when the booking ends (or its owner ends it)
+it drops out of ``wanted`` and the agent removes it.
+
+Nobody reaches a machine directly. The portal's gateway asks ``gate`` for
+every request to ``/console/<id>/`` (the owner's session cookie) and
+``/v1/`` (the booking's API key as a bearer) and forwards it only while the
+booking is on. The keys are derived from SECRET_KEY and the booking, so
+there is nothing to store and nothing to leak from the database.
+"""
+
+import hashlib
+import hmac
+import re
+from datetime import datetime, timezone
+
+from flask import current_app
+from splent_framework.db import db
 from splent_framework.services.BaseService import BaseService
 
+from splent_io.splent_feature_lab_sessions.models import FAILED, READY, STARTING, STATES, LabSession
+from splent_io.splent_feature_lab_sessions.repositories import LabSessionRepository
 
-class LabSessionsService(BaseService):
+#: The port of a booking's model server and console on its machine: fixed by
+#: the booking, so the agent and the gateway agree without telling each other.
+MODEL_PORT_BASE = 30000
+CONSOLE_PORT_BASE = 45000
+PORT_SPAN = 15000
+
+API_KEY = re.compile(r"^sk-spark-(\d{1,10})-([0-9a-f]{40})$")
+CONSOLE_PATH = re.compile(r"^/console/(\d{1,10})(?:/|$)")
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def ports(reservation_id: int) -> tuple[int, int]:
+    """(model port, console port) of a booking on its machine."""
+    offset = reservation_id % PORT_SPAN
+    return MODEL_PORT_BASE + offset, CONSOLE_PORT_BASE + offset
+
+
+def _secret(purpose: str, reservation_id: int) -> str:
+    key = str(current_app.config.get("SECRET_KEY") or "").encode()
+    message = f"lab_sessions:{purpose}:{reservation_id}".encode()
+    return hmac.new(key, message, hashlib.sha1).hexdigest()
+
+
+def api_key(reservation_id: int) -> str:
+    """The key its owner calls the model with, valid while the booking is on."""
+    return f"sk-spark-{reservation_id}-{_secret('api', reservation_id)}"
+
+
+def console_token(reservation_id: int) -> str:
+    """What the gateway shows the console; its owner never sees it."""
+    return _secret("console", reservation_id)
+
+
+def booking_of_key(key: str):
+    """The booking id an API key belongs to, None if it is not one of ours."""
+    match = API_KEY.match((key or "").strip())
+    if not match:
+        return None
+    reservation_id = int(match.group(1))
+    if not hmac.compare_digest(match.group(2), _secret("api", reservation_id)):
+        return None
+    return reservation_id
+
+
+def node_address(node: int) -> str | None:
+    raw = str(current_app.config.get("LAB_SESSIONS_NODE_ADDRESSES") or "")
+    addresses = [a.strip() for a in raw.split(",") if a.strip()]
+    return addresses[node - 1] if 1 <= node <= len(addresses) else None
+
+
+def machine_gb() -> int:
+    try:
+        return max(1, int(current_app.config.get("LAB_SESSIONS_MACHINE_GB") or 128))
+    except (TypeError, ValueError):
+        return 128
+
+
+def _storage_account(user):
+    """(username, uid) of the person's folder, (None, None) without one."""
+    try:
+        from splent_io.splent_feature_lab_storage.models import StorageAccount
+    except ImportError:
+        return None, None
+    account = StorageAccount.query.filter_by(user_id=user.id).first()
+    if account is None or not account.is_ready or account.uid is None:
+        return None, None
+    return account.username, account.uid
+
+
+def _username(user) -> str:
+    name = re.sub(r"[^a-z0-9]", "", (user.email or "").split("@")[0].lower())
+    return (name or "user")[:24]
+
+
+class LabSessionService(BaseService):
     def __init__(self):
-        super().__init__(LabSessionsRepository())
+        super().__init__(LabSessionRepository())
+
+    # -- what should run --------------------------------------------------
+
+    def on_now(self, now=None):
+        """Confirmed bookings that are on right now, oldest first."""
+        from splent_io.splent_feature_reservations.models import CONFIRMED, Reservation
+
+        now = now or utcnow()
+        return (
+            Reservation.query.filter(
+                Reservation.status == CONFIRMED,
+                Reservation.start <= now,
+                Reservation.end > now,
+            )
+            .order_by(Reservation.start, Reservation.id)
+            .all()
+        )
+
+    def running_of(self, user, now=None):
+        """The person's booking that is on now, None if there is none."""
+        for r in self.on_now(now):
+            if r.user_id == user.id:
+                return r
+        return None
+
+    def wanted(self, node: int, now=None) -> list[dict]:
+        """What the agent of ``node`` should be running, one entry per booking.
+        A booking runs on its first machine."""
+        from splent_io.splent_feature_reservations.models import MODE_MODEL
+
+        sessions = []
+        for r in self.on_now(now):
+            if not r.node_list or r.node_list[0] != node or r.user is None:
+                continue
+            username, uid = _storage_account(r.user)
+            model = r.mode == MODE_MODEL
+            model_port, console_port = ports(r.id)
+            sessions.append(
+                {
+                    "id": r.id,
+                    "mode": r.mode,
+                    "model": r.model if model else None,
+                    "memory_gb": int(r.memory_gb or 0),
+                    "gpu_share": round(min(0.9, r.gb_per_node / machine_gb()), 3),
+                    "user": username or _username(r.user),
+                    "uid": uid,
+                    "model_port": model_port if model else None,
+                    "console_port": console_port,
+                    "api_key": api_key(r.id) if model else None,
+                    "console_token": console_token(r.id),
+                    "until": r.end.replace(microsecond=0).isoformat() + "Z",
+                }
+            )
+        return sessions
+
+    # -- what runs ---------------------------------------------------------
+
+    def record(self, node: int, reports) -> int:
+        """Store what the agent of ``node`` says; returns how many it kept.
+        Reports about bookings not on that machine are ignored."""
+        wanted = {s["id"]: s for s in self.wanted(node)}
+        kept = 0
+        for report in reports if isinstance(reports, list) else []:
+            if not isinstance(report, dict):
+                continue
+            try:
+                reservation_id = int(report.get("id"))
+            except (TypeError, ValueError):
+                continue
+            if reservation_id not in wanted:
+                continue
+            row = db.session.get(LabSession, reservation_id)
+            if row is None:
+                row = LabSession(reservation_id=reservation_id, node=node)
+                db.session.add(row)
+            model_state = report.get("model")
+            console_state = report.get("console")
+            row.node = node
+            row.model_state = (
+                model_state if model_state in STATES and wanted[reservation_id]["model"] else None
+            )
+            row.console_state = console_state if console_state in STATES else STARTING
+            detail = "".join(ch for ch in str(report.get("detail") or "") if ch.isprintable())
+            row.detail = detail[:300]
+            row.updated_at = utcnow()
+            kept += 1
+        db.session.commit()
+        return kept
+
+    def state_of(self, reservation) -> dict:
+        """What the session page shows: each part's state and the detail."""
+        from splent_io.splent_feature_reservations.models import MODE_MODEL
+
+        row = db.session.get(LabSession, reservation.id)
+        model = reservation.mode == MODE_MODEL
+        fresh = row is not None and (utcnow() - row.updated_at).total_seconds() < 60
+        return {
+            "model": (row.model_state or STARTING) if (model and fresh) else (STARTING if model else None),
+            "console": row.console_state if fresh else STARTING,
+            "detail": row.detail if fresh else "",
+            "seen": fresh,
+        }
+
+    # -- the gateway -------------------------------------------------------
+
+    def gate(self, uri: str, user, authorization: str):
+        """(status, upstream, authorization to send) for one request the
+        gateway is about to forward. 401 without a session or key, 403 when
+        it is not yours or not on now, 409 while the part is not ready."""
+        from splent_io.splent_feature_reservations.models import MODE_MODEL
+
+        uri = uri or ""
+        match = CONSOLE_PATH.match(uri)
+        if match:
+            if user is None or not user.is_authenticated:
+                return 401, None, None
+            reservation = self._on_now_by_id(int(match.group(1)))
+            if reservation is None or reservation.user_id != user.id:
+                return 403, None, None
+            if self.state_of(reservation)["console"] != READY:
+                return 409, None, None
+            address = node_address(reservation.node_list[0])
+            if address is None:
+                return 403, None, None
+            return 200, f"{address}:{ports(reservation.id)[1]}", f"token {console_token(reservation.id)}"
+
+        if uri == "/v1" or uri.startswith("/v1/"):
+            scheme, _, key = (authorization or "").partition(" ")
+            reservation_id = booking_of_key(key) if scheme.lower() == "bearer" else None
+            if reservation_id is None:
+                return 401, None, None
+            reservation = self._on_now_by_id(reservation_id)
+            if reservation is None or reservation.mode != MODE_MODEL:
+                return 403, None, None
+            if self.state_of(reservation)["model"] != READY:
+                return 409, None, None
+            address = node_address(reservation.node_list[0])
+            if address is None:
+                return 403, None, None
+            return 200, f"{address}:{ports(reservation.id)[0]}", f"Bearer {api_key(reservation.id)}"
+
+        return 404, None, None
+
+    def _on_now_by_id(self, reservation_id: int):
+        for r in self.on_now():
+            if r.id == reservation_id:
+                return r
+        return None
+
+
+__all__ = [
+    "FAILED",
+    "READY",
+    "STARTING",
+    "LabSessionService",
+    "api_key",
+    "booking_of_key",
+    "console_token",
+    "ports",
+]
