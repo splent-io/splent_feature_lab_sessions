@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-13 20:55+0000\n"
+"POT-Creation-Date: 2026-11-13 21:02+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,6 +16,12 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
+
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:32
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/none.html:3
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/none.html:6
+msgid "Sessions"
+msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/hooks.py:40
 msgid "Open session"
@@ -42,6 +48,7 @@ msgid "This console belongs to a booking that is not yours or is no longer on."
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:6
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/none.html:11
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:7
 msgid "My bookings"
 msgstr ""
@@ -97,6 +104,20 @@ msgstr ""
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:53
 #, python-format
 msgid "The model did not answer: %(why)s"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/none.html:7
+msgid "You have no session on now."
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/none.html:8
+msgid ""
+"A session starts by itself when one of your bookings begins: JupyterLab "
+"and, if you booked one, the model."
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/none.html:10
+msgid "Book"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:2

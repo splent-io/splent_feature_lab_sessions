@@ -319,7 +319,17 @@ def test_a_finished_booking_says_so(test_client):
     login(test_client, "ana@us.es", "test1234")
     assert test_client.get(f"/sessions/{rid}").status_code == 410
     assert test_client.get(f"/sessions/{rid}/state").get_json() == {"over": True}
-    assert test_client.get("/sessions").headers["Location"].endswith("/my-bookings")
+    page = test_client.get("/sessions")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "/book" in html and "/my-bookings" in html
+
+
+def test_sessions_has_its_place_in_the_menu(test_client):
+    _user(test_client, "ana@us.es")
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get("/my-bookings").get_data(as_text=True)
+    assert 'href="/sessions"' in html
 
 
 def test_code_bookings_have_no_chat(test_client):

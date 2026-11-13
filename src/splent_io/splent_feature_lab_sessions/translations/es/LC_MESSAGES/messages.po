@@ -235,3 +235,19 @@ msgstr "Descargando el modelo…"
 msgid "Starting the model…"
 msgstr "Arrancando el modelo…"
 
+
+msgid "Sessions"
+msgstr "Sesiones"
+
+msgid "You have no session on now."
+msgstr "Ahora no tienes ninguna sesión en marcha."
+
+msgid ""
+"A session starts by itself when one of your bookings begins: JupyterLab "
+"and, if you booked one, the model."
+msgstr ""
+"La sesión arranca sola cuando empieza una de tus reservas: JupyterLab y, "
+"si reservaste uno, el modelo."
+
+msgid "Book"
+msgstr "Reservar"

@@ -58,9 +58,10 @@ def _mine_on_now(reservation_id):
 @lab_sessions_bp.route("/sessions", methods=["GET"])
 @login_required
 def mine():
+    """The session on now, or a page that says there is none and how to get one."""
     reservation = sessions.running_of(current_user)
     if reservation is None:
-        return redirect(url_for("reservations.mine"))
+        return render_template("lab_sessions/none.html")
     return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
 
 
