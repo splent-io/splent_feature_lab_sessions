@@ -212,8 +212,13 @@ msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:82
 #, python-format
-msgid "Everything else is deleted when the booking ends, at %(time)s."
-msgstr "Todo lo demás se borra cuando acaba la reserva, a las %(time)s."
+msgid ""
+"When the booking ends, at %(time)s, the rest of your home is copied to "
+"%(folder)s (caches and files over 2 GB are left out) and removed from the "
+"machine."
+msgstr ""
+"Cuando acabe la reserva, a las %(time)s, el resto de tu home se copia a "
+"%(folder)s (sin cachés ni archivos de más de 2 GB) y se borra de la máquina."
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:95
 msgid "Almost there: the API is opening."
