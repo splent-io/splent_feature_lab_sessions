@@ -17,15 +17,29 @@ def agent():
 
 
 def _session(**extra):
-    base = {"id": 7, "mode": "model", "model": "Qwen/Qwen3-8B", "user": "ana", "uid": None,
-            "model_port": 30007, "console_port": 45007, "api_key": "sk-spark-7-x",
-            "console_token": "t", "memory_gb": 40, "gpu_share": 0.3, "until": "2099-01-01T00:00:00Z"}
+    base = {
+        "id": 7,
+        "mode": "model",
+        "model": "Qwen/Qwen3-8B",
+        "user": "ana",
+        "uid": None,
+        "model_port": 30007,
+        "console_port": 45007,
+        "api_key": "sk-spark-7-x",
+        "console_token": "t",
+        "memory_gb": 40,
+        "gpu_share": 0.3,
+        "until": "2099-01-01T00:00:00Z",
+    }
     base.update(extra)
     return base
 
 
 def test_the_sessions_url_comes_from_the_telemetry_one(agent):
-    assert agent.sessions_url("https://p.example/machines/api/telemetry", 2) == "https://p.example/sessions/api/node/2"
+    assert (
+        agent.sessions_url("https://p.example/machines/api/telemetry", 2)
+        == "https://p.example/sessions/api/node/2"
+    )
 
 
 def test_containers_by_session(agent):
@@ -69,9 +83,14 @@ def test_until(agent):
 
 
 def test_nothing_is_removed_before_the_portal_answers(agent, monkeypatch):
-    bot = agent.Agent({"SPARK_AGENT_NODE": "1", "SPARK_AGENT_TOKEN": "t",
-                       "SPARK_AGENT_URL": "http://p/machines/api/telemetry",
-                       "SPARK_SESSIONS_ADDRESS": "10.0.0.1"})
+    bot = agent.Agent(
+        {
+            "SPARK_AGENT_NODE": "1",
+            "SPARK_AGENT_TOKEN": "t",
+            "SPARK_AGENT_URL": "http://p/machines/api/telemetry",
+            "SPARK_SESSIONS_ADDRESS": "10.0.0.1",
+        }
+    )
     removed = []
 
     def down(reports):

@@ -31,7 +31,9 @@ def row_entry(reservation):
     if not _signed_in() or reservation.user_id != current_user.id:
         return None
     now = utcnow()
-    if reservation.status != "confirmed" or not (reservation.start <= now < reservation.end):
+    if reservation.status != "confirmed" or not (
+        reservation.start <= now < reservation.end
+    ):
         return None
     return {
         "url": url_for("lab_sessions.session", reservation_id=reservation.id),

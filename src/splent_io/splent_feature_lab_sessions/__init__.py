@@ -10,7 +10,6 @@ booking is on and only for its owner, so nobody reaches a machine directly
 and nobody needs SSH. Everything stops when the booking ends.
 """
 
-from flask_babel import lazy_gettext as _l
 from splent_framework.blueprints.base_blueprint import create_blueprint
 from splent_framework.hooks.template_hooks import register_template_hook
 from splent_framework.services.service_locator import register_service

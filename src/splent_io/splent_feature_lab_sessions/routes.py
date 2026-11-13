@@ -48,7 +48,9 @@ def _mine_on_now(reservation_id):
     if reservation is None or reservation.user_id != current_user.id:
         abort(404)
     now = utcnow()
-    if reservation.status != "confirmed" or not (reservation.start <= now < reservation.end):
+    if reservation.status != "confirmed" or not (
+        reservation.start <= now < reservation.end
+    ):
         return reservation, False
     return reservation, True
 
@@ -67,14 +69,18 @@ def mine():
 def session(reservation_id):
     reservation, on = _mine_on_now(reservation_id)
     if not on:
-        return render_template("lab_sessions/over.html", reservation=reservation, **_helpers()), 410
+        return render_template(
+            "lab_sessions/over.html", reservation=reservation, **_helpers()
+        ), 410
     return _no_store(
         make_response(
             render_template(
                 "lab_sessions/session.html",
                 reservation=reservation,
                 state=sessions.state_of(reservation),
-                api_key=api_key(reservation.id) if reservation.mode == "model" else None,
+                api_key=api_key(reservation.id)
+                if reservation.mode == "model"
+                else None,
                 base_url=request.host_url.rstrip("/") + "/v1",
                 **_helpers(),
             )
@@ -96,7 +102,9 @@ def state(reservation_id):
 def chat(reservation_id):
     reservation, on = _mine_on_now(reservation_id)
     if not on:
-        return render_template("lab_sessions/over.html", reservation=reservation, **_helpers()), 410
+        return render_template(
+            "lab_sessions/over.html", reservation=reservation, **_helpers()
+        ), 410
     if reservation.mode != "model":
         return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
     return _no_store(
@@ -123,7 +131,9 @@ def blocked():
     if match:
         reservation = sessions.running_of(current_user)
         if reservation is not None and reservation.id == int(match.group(1)):
-            return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
+            return redirect(
+                url_for("lab_sessions.session", reservation_id=reservation.id)
+            )
     return render_template("lab_sessions/blocked.html"), 403
 
 
@@ -137,12 +147,18 @@ def gate():
         current_user,
         request.headers.get("Authorization", ""),
     )
-    response = make_response("", 200 if status == 200 else (401 if status == 401 else 403))
+    response = make_response(
+        "", 200 if status == 200 else (401 if status == 401 else 403)
+    )
     if status == 200:
         response.headers["X-Gate-Upstream"] = upstream
         response.headers["X-Gate-Authorization"] = authorization
     else:
-        response.headers["X-Gate-Reason"] = {401: "auth", 403: "forbidden", 409: "starting"}.get(status, "none")
+        response.headers["X-Gate-Reason"] = {
+            401: "auth",
+            403: "forbidden",
+            409: "starting",
+        }.get(status, "none")
     return _no_store(response)
 
 
@@ -151,7 +167,9 @@ def _agent_allowed():
     if not token:
         return jsonify(error="sessions are off"), 503
     scheme, _, value = request.headers.get("Authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(value.strip().encode(), token.encode()):
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+        value.strip().encode(), token.encode()
+    ):
         return jsonify(error="bad token"), 401
     return None
 
@@ -174,5 +192,7 @@ def agent(node):
             payload = json.loads(raw or b"{}")
         except ValueError:
             return jsonify(error="bad json"), 400
-        sessions.record(node, payload.get("sessions") if isinstance(payload, dict) else None)
+        sessions.record(
+            node, payload.get("sessions") if isinstance(payload, dict) else None
+        )
     return _no_store(jsonify(sessions=sessions.wanted(node)))

@@ -60,7 +60,9 @@ def sessions_url(telemetry_url, node):
 
 def parse_until(text):
     try:
-        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
     except (TypeError, ValueError):
         return None
 
@@ -116,10 +118,12 @@ def plan(wanted, present):
 def last_words(log_text):
     """The line of a container's log worth showing: the last error, or the
     last line."""
-    lines = [PREFIX.sub("", ANSI.sub("", l)).strip() for l in log_text.splitlines()]
-    lines = [l for l in lines if l]
+    lines = [PREFIX.sub("", ANSI.sub("", raw)).strip() for raw in log_text.splitlines()]
+    lines = [text for text in lines if text]
     for line in reversed(lines):
-        if re.search(r"\b\w*(Error|Exception)\b", line) and not line.startswith(("File ", "Traceback")):
+        if re.search(r"\b\w*(Error|Exception)\b", line) and not line.startswith(
+            ("File ", "Traceback")
+        ):
             return line[:300]
     return lines[-1][:300] if lines else ""
 
@@ -147,35 +151,50 @@ def welcome_notebook(session):
             ")\nprint(reply.choices[0].message.content)"
         )
     else:
-        code.append("import torch\nprint(torch.cuda.is_available(), torch.cuda.get_device_name(0))")
+        code.append(
+            "import torch\nprint(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+        )
     nb_cells = [{"cell_type": "markdown", "metadata": {}, "source": c} for c in cells]
     nb_cells += [
-        {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": c}
+        {
+            "cell_type": "code",
+            "metadata": {},
+            "execution_count": None,
+            "outputs": [],
+            "source": c,
+        }
         for c in code
     ]
     return {
         "cells": nb_cells,
-        "metadata": {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"}},
+        "metadata": {
+            "kernelspec": {
+                "name": "python3",
+                "display_name": "Python 3",
+                "language": "python",
+            }
+        },
         "nbformat": 4,
         "nbformat_minor": 5,
     }
 
 
 def lab_script(session):
-    user = session["user"]
     lines = [
         "set -e",
-        "[ -d /lab/storage ] && ln -sfn /lab/storage \"$HOME/storage\" || true",
-        "ln -sfn /lab/models \"$HOME/models\"",
+        '[ -d /lab/storage ] && ln -sfn /lab/storage "$HOME/storage" || true',
+        'ln -sfn /lab/models "$HOME/models"',
     ]
     if session.get("model"):
-        lines.append("python -c 'import openai' 2>/dev/null || pip install --user -q openai || true")
+        lines.append(
+            "python -c 'import openai' 2>/dev/null || pip install --user -q openai || true"
+        )
     lines.append(
         "exec jupyter lab --ip=0.0.0.0 --port=8888 --no-browser"
         f" --ServerApp.base_url=/console/{session['id']}/"
         " --ServerApp.root_dir=\"$HOME\" --ServerApp.allow_origin='*'"
         " --ServerApp.allow_remote_access=True --ServerApp.trust_xheaders=True"
-        " --ServerApp.terminado_settings='{\"shell_command\": [\"/bin/bash\", \"-l\"]}'"
+        ' --ServerApp.terminado_settings=\'{"shell_command": ["/bin/bash", "-l"]}\''
     )
     return "\n".join(lines)
 
@@ -190,7 +209,11 @@ def log(message):
 def docker(*args, timeout=60):
     try:
         res = subprocess.run(
-            ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+            ["docker", *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
         )
         return res.returncode, res.stdout + res.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -199,8 +222,12 @@ def docker(*args, timeout=60):
 
 def present():
     _, out = docker(
-        "ps", "-a", "--filter", f"label={LABEL}",
-        "--format", '{{.Names}}\t{{.Label "' + LABEL + '"}}\t{{.State}}',
+        "ps",
+        "-a",
+        "--filter",
+        f"label={LABEL}",
+        "--format",
+        '{{.Names}}\t{{.Label "' + LABEL + '"}}\t{{.State}}',
     )
     return parse_ps(out)
 
@@ -216,13 +243,19 @@ def write_env(path, values):
 class Agent:
     def __init__(self, env):
         self.node = int(env.get("SPARK_AGENT_NODE", "0") or 0)
-        self.url = env.get("SPARK_SESSIONS_URL") or sessions_url(env.get("SPARK_AGENT_URL", ""), self.node)
+        self.url = env.get("SPARK_SESSIONS_URL") or sessions_url(
+            env.get("SPARK_AGENT_URL", ""), self.node
+        )
         self.token = env.get("SPARK_AGENT_TOKEN", "")
         self.address = env.get("SPARK_SESSIONS_ADDRESS", "")
         self.hf_token = env.get("HF_TOKEN", "")
         self.max_len = env.get("SPARK_SESSIONS_MAX_MODEL_LEN", "32768")
-        self.vllm_image = env.get("SPARK_SESSIONS_VLLM_IMAGE", "nvcr.io/nvidia/vllm:26.09-py3")
-        self.lab_image = env.get("SPARK_SESSIONS_LAB_IMAGE", "nvcr.io/nvidia/pytorch:26.09-py3")
+        self.vllm_image = env.get(
+            "SPARK_SESSIONS_VLLM_IMAGE", "nvcr.io/nvidia/vllm:26.09-py3"
+        )
+        self.lab_image = env.get(
+            "SPARK_SESSIONS_LAB_IMAGE", "nvcr.io/nvidia/pytorch:26.09-py3"
+        )
         self.interval = max(float(env.get("SPARK_SESSIONS_INTERVAL", "10") or 10), 3.0)
         self.wanted = []
         #: Nothing is removed before the portal has answered once: a machine
@@ -234,7 +267,9 @@ class Agent:
     def talk(self, reports):
         body = json.dumps({"sessions": reports}).encode()
         req = urllib.request.Request(
-            self.url, data=body, method="POST",
+            self.url,
+            data=body,
+            method="POST",
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.token}",
@@ -253,20 +288,42 @@ class Agent:
         sid = int(session["id"])
         folder = self.folder(session)
         os.makedirs(folder, mode=0o700, exist_ok=True)
-        common = ["run", "-d", "--name", name, "--label", f"{LABEL}={sid}", "--restart", "no"]
+        common = [
+            "run",
+            "-d",
+            "--name",
+            name,
+            "--label",
+            f"{LABEL}={sid}",
+            "--restart",
+            "no",
+        ]
         if name.endswith("-model"):
             env_file = os.path.join(folder, "model.env")
-            write_env(env_file, {"VLLM_API_KEY": session["api_key"], "HF_TOKEN": self.hf_token})
+            write_env(
+                env_file,
+                {"VLLM_API_KEY": session["api_key"], "HF_TOKEN": self.hf_token},
+            )
             args = common + [
-                "--device", "nvidia.com/gpu=all", "--ipc=host",
-                "--env-file", env_file,
-                "-v", f"{MODELS}:/root/.cache/huggingface",
-                "-p", f"{self.address}:{int(session['model_port'])}:8000",
+                "--device",
+                "nvidia.com/gpu=all",
+                "--ipc=host",
+                "--env-file",
+                env_file,
+                "-v",
+                f"{MODELS}:/root/.cache/huggingface",
+                "-p",
+                f"{self.address}:{int(session['model_port'])}:8000",
                 self.vllm_image,
-                "vllm", "serve", session["model"],
-                "--served-model-name", session["model"],
-                "--gpu-memory-utilization", str(session["gpu_share"]),
-                "--max-model-len", str(self.max_len),
+                "vllm",
+                "serve",
+                session["model"],
+                "--served-model-name",
+                session["model"],
+                "--gpu-memory-utilization",
+                str(session["gpu_share"]),
+                "--max-model-len",
+                str(self.max_len),
             ]
         else:
             user = session["user"]
@@ -281,7 +338,9 @@ class Agent:
             if fresh:
                 notebook = os.path.join(home, "Bienvenida.ipynb")
                 with open(notebook, "w", encoding="utf-8") as fh:
-                    json.dump(welcome_notebook(session), fh, ensure_ascii=False, indent=1)
+                    json.dump(
+                        welcome_notebook(session), fh, ensure_ascii=False, indent=1
+                    )
                 os.chown(notebook, uid, uid)
             env_file = os.path.join(folder, "lab.env")
             values = {
@@ -300,20 +359,32 @@ class Agent:
                 )
             write_env(env_file, values)
             args = common + [
-                "--user", f"{uid}:{uid}",
-                "--env-file", env_file,
-                "-w", f"/home/{user}",
-                "-v", f"{home}:/home/{user}",
-                "-v", f"{MODELS}/hub:/lab/models:ro",
-                "-p", f"{self.address}:{int(session['console_port'])}:8888",
-                "--shm-size", "8g",
+                "--user",
+                f"{uid}:{uid}",
+                "--env-file",
+                env_file,
+                "-w",
+                f"/home/{user}",
+                "-v",
+                f"{home}:/home/{user}",
+                "-v",
+                f"{MODELS}/hub:/lab/models:ro",
+                "-p",
+                f"{self.address}:{int(session['console_port'])}:8888",
+                "--shm-size",
+                "8g",
             ]
             own = os.path.join(STORAGE, user)
             if session.get("uid") and os.path.isdir(own):
                 # Only the owner's folder: the others' names stay unseen.
                 args += ["-v", f"{own}:/lab/storage"]
             if session.get("mode") == "code":
-                args += ["--device", "nvidia.com/gpu=all", "--memory", f"{max(int(session['memory_gb']), 4)}g"]
+                args += [
+                    "--device",
+                    "nvidia.com/gpu=all",
+                    "--memory",
+                    f"{max(int(session['memory_gb']), 4)}g",
+                ]
             else:
                 args += ["--memory", "16g"]
             args += [self.lab_image, "bash", "-c", lab_script(session)]
@@ -352,9 +423,13 @@ class Agent:
         sid = int(session["id"])
         out = {"id": sid, "model": None, "console": "starting", "detail": ""}
         lab = containers.get(f"spark-s{sid}-lab")
-        if lab and lab[1] and self.http_ok(
-            f"http://{self.address}:{int(session['console_port'])}/console/{sid}/api/status",
-            {"Authorization": f"token {session['console_token']}"},
+        if (
+            lab
+            and lab[1]
+            and self.http_ok(
+                f"http://{self.address}:{int(session['console_port'])}/console/{sid}/api/status",
+                {"Authorization": f"token {session['console_token']}"},
+            )
         ):
             out["console"] = "ready"
         if session.get("model"):
@@ -363,7 +438,9 @@ class Agent:
             if model and not model[1]:
                 out["model"] = "failed"
                 out["detail"] = last_words(docker("logs", "--tail", "60", name)[1])
-            elif model and self.http_ok(f"http://{self.address}:{int(session['model_port'])}/health"):
+            elif model and self.http_ok(
+                f"http://{self.address}:{int(session['model_port'])}/health"
+            ):
                 out["model"] = "ready"
             else:
                 out["model"] = "starting"
@@ -394,11 +471,20 @@ class Agent:
         return [self.report(s, containers) for s in wanted]
 
     def run(self):
-        if self.node < 1 or not self.token or not self.address or "/sessions/api/node/" not in self.url:
-            log("spark-sessions: set SPARK_AGENT_NODE, SPARK_AGENT_URL, SPARK_AGENT_TOKEN and SPARK_SESSIONS_ADDRESS")
+        if (
+            self.node < 1
+            or not self.token
+            or not self.address
+            or "/sessions/api/node/" not in self.url
+        ):
+            log(
+                "spark-sessions: set SPARK_AGENT_NODE, SPARK_AGENT_URL, SPARK_AGENT_TOKEN and SPARK_SESSIONS_ADDRESS"
+            )
             return 2
         os.makedirs(ROOT, mode=0o711, exist_ok=True)
-        log(f"spark-sessions {VERSION}: node {self.node} -> {self.url} every {self.interval:g}s, on {self.address}")
+        log(
+            f"spark-sessions {VERSION}: node {self.node} -> {self.url} every {self.interval:g}s, on {self.address}"
+        )
         reports = []
         while True:
             started = time.monotonic()

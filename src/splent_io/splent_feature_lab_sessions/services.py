@@ -23,7 +23,13 @@ from flask import current_app
 from splent_framework.db import db
 from splent_framework.services.BaseService import BaseService
 
-from splent_io.splent_feature_lab_sessions.models import FAILED, READY, STARTING, STATES, LabSession
+from splent_io.splent_feature_lab_sessions.models import (
+    FAILED,
+    READY,
+    STARTING,
+    STATES,
+    LabSession,
+)
 from splent_io.splent_feature_lab_sessions.repositories import LabSessionRepository
 
 #: The port of a booking's model server and console on its machine: fixed by
@@ -185,10 +191,14 @@ class LabSessionService(BaseService):
             console_state = report.get("console")
             row.node = node
             row.model_state = (
-                model_state if model_state in STATES and wanted[reservation_id]["model"] else None
+                model_state
+                if model_state in STATES and wanted[reservation_id]["model"]
+                else None
             )
             row.console_state = console_state if console_state in STATES else STARTING
-            detail = "".join(ch for ch in str(report.get("detail") or "") if ch.isprintable())
+            detail = "".join(
+                ch for ch in str(report.get("detail") or "") if ch.isprintable()
+            )
             row.detail = detail[:300]
             row.updated_at = utcnow()
             kept += 1
@@ -203,7 +213,9 @@ class LabSessionService(BaseService):
         model = reservation.mode == MODE_MODEL
         fresh = row is not None and (utcnow() - row.updated_at).total_seconds() < 60
         return {
-            "model": (row.model_state or STARTING) if (model and fresh) else (STARTING if model else None),
+            "model": (row.model_state or STARTING)
+            if (model and fresh)
+            else (STARTING if model else None),
             "console": row.console_state if fresh else STARTING,
             "detail": row.detail if fresh else "",
             "seen": fresh,
@@ -230,7 +242,11 @@ class LabSessionService(BaseService):
             address = node_address(reservation.node_list[0])
             if address is None:
                 return 403, None, None
-            return 200, f"{address}:{ports(reservation.id)[1]}", f"token {console_token(reservation.id)}"
+            return (
+                200,
+                f"{address}:{ports(reservation.id)[1]}",
+                f"token {console_token(reservation.id)}",
+            )
 
         if uri == "/v1" or uri.startswith("/v1/"):
             scheme, _, key = (authorization or "").partition(" ")
@@ -245,7 +261,11 @@ class LabSessionService(BaseService):
             address = node_address(reservation.node_list[0])
             if address is None:
                 return 403, None, None
-            return 200, f"{address}:{ports(reservation.id)[0]}", f"Bearer {api_key(reservation.id)}"
+            return (
+                200,
+                f"{address}:{ports(reservation.id)[0]}",
+                f"Bearer {api_key(reservation.id)}",
+            )
 
         return 404, None, None
 

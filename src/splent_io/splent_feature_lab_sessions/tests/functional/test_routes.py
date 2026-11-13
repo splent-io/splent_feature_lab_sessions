@@ -48,7 +48,17 @@ def _user(client, email):
         return user.id
 
 
-def _booking(client, user_id, *, mode="model", nodes="1", gb=40, starts=-1, hours=3, status=CONFIRMED):
+def _booking(
+    client,
+    user_id,
+    *,
+    mode="model",
+    nodes="1",
+    gb=40,
+    starts=-1,
+    hours=3,
+    status=CONFIRMED,
+):
     with client.application.app_context():
         start = _now() + timedelta(hours=starts)
         r = Reservation(
@@ -70,7 +80,9 @@ def _agent(client, node, sessions=None, token=TOKEN):
     headers = {"Authorization": f"Bearer {token}"}
     if sessions is None:
         return client.get(f"/sessions/api/node/{node}", headers=headers)
-    return client.post(f"/sessions/api/node/{node}", json={"sessions": sessions}, headers=headers)
+    return client.post(
+        f"/sessions/api/node/{node}", json={"sessions": sessions}, headers=headers
+    )
 
 
 def _gate(client, uri, authorization=None):
@@ -107,7 +119,9 @@ def test_a_booking_on_now_runs_on_its_first_machine(test_client):
     [session] = _agent(test_client, 2).get_json()["sessions"]
     model_port, console_port = ports(rid)
     assert session["id"] == rid and session["model"] == "Qwen/Qwen3-8B"
-    assert session["model_port"] == model_port and session["console_port"] == console_port
+    assert (
+        session["model_port"] == model_port and session["console_port"] == console_port
+    )
     assert session["user"] == "ana" and session["uid"] is None
     assert session["gpu_share"] == round(32 / 128, 3)
     with test_client.application.app_context():
@@ -130,9 +144,26 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
     login(test_client, "ana@us.es", "test1234")
     assert test_client.get(f"/sessions/{rid}/state").get_json()["model"] == "starting"
 
-    _agent(test_client, 1, [{"id": rid, "model": "starting", "console": "ready", "detail": "Loading weights\x07 50%"}])
+    _agent(
+        test_client,
+        1,
+        [
+            {
+                "id": rid,
+                "model": "starting",
+                "console": "ready",
+                "detail": "Loading weights\x07 50%",
+            }
+        ],
+    )
     state = test_client.get(f"/sessions/{rid}/state").get_json()
-    assert state == {"over": False, "model": "starting", "console": "ready", "detail": "Loading weights 50%", "seen": True}
+    assert state == {
+        "over": False,
+        "model": "starting",
+        "console": "ready",
+        "detail": "Loading weights 50%",
+        "seen": True,
+    }
 
     _ready(test_client, rid)
     assert test_client.get(f"/sessions/{rid}/state").get_json()["model"] == "ready"
@@ -141,13 +172,25 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
 def test_reports_about_other_machines_or_bookings_are_ignored(test_client):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana, nodes="1")
-    _agent(test_client, 2, [{"id": rid, "model": "ready", "console": "ready"}, {"id": 999, "console": "ready"}, "rubbish"])
+    _agent(
+        test_client,
+        2,
+        [
+            {"id": rid, "model": "ready", "console": "ready"},
+            {"id": 999, "console": "ready"},
+            "rubbish",
+        ],
+    )
     login(test_client, "ana@us.es", "test1234")
     assert test_client.get(f"/sessions/{rid}/state").get_json()["seen"] is False
 
 
 def test_the_agent_gets_a_bad_body_refused(test_client):
-    r = test_client.post("/sessions/api/node/1", data="{not json", headers={"Authorization": f"Bearer {TOKEN}"})
+    r = test_client.post(
+        "/sessions/api/node/1",
+        data="{not json",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
     assert r.status_code == 400
 
 
@@ -168,7 +211,9 @@ def test_the_console_is_its_owners_only_and_only_once_ready(test_client):
 
     login(test_client, "ana@us.es", "test1234")
     starting = _gate(test_client, uri)
-    assert starting.status_code == 403 and starting.headers["X-Gate-Reason"] == "starting"
+    assert (
+        starting.status_code == 403 and starting.headers["X-Gate-Reason"] == "starting"
+    )
 
     _ready(test_client, rid, model=None)
     ok = _gate(test_client, uri)
@@ -199,8 +244,16 @@ def test_the_api_takes_the_bookings_key_and_nothing_else(test_client):
     with test_client.application.app_context():
         key = api_key(rid)
     assert _gate(test_client, "/v1/models").status_code == 401
-    assert _gate(test_client, "/v1/models", f"Bearer sk-spark-{rid}-{'0' * 40}").status_code == 401
-    assert _gate(test_client, "/v1/models", f"Bearer {key}").headers["X-Gate-Reason"] == "starting"
+    assert (
+        _gate(
+            test_client, "/v1/models", f"Bearer sk-spark-{rid}-{'0' * 40}"
+        ).status_code
+        == 401
+    )
+    assert (
+        _gate(test_client, "/v1/models", f"Bearer {key}").headers["X-Gate-Reason"]
+        == "starting"
+    )
 
     _ready(test_client, rid)
     ok = _gate(test_client, "/v1/chat/completions", f"Bearer {key}")
@@ -275,7 +328,11 @@ def test_code_bookings_have_no_chat(test_client):
     login(test_client, "ana@us.es", "test1234")
     html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
     assert "sk-spark-" not in html
-    assert test_client.get(f"/sessions/{rid}/chat").headers["Location"].endswith(f"/sessions/{rid}")
+    assert (
+        test_client.get(f"/sessions/{rid}/chat")
+        .headers["Location"]
+        .endswith(f"/sessions/{rid}")
+    )
 
 
 def test_a_refused_console_goes_back_to_where_it_makes_sense(test_client):
