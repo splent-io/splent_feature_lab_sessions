@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -115,11 +115,15 @@ def plan(wanted, present):
     return remove, sorted(start)
 
 
+#: Log lines that say nothing to the person waiting for the model.
+NOISE = re.compile(r"unauthenticated requests to the HF Hub|set a HF_TOKEN", re.I)
+
+
 def last_words(log_text):
     """The line of a container's log worth showing: the last error, or the
     last line."""
     lines = [PREFIX.sub("", ANSI.sub("", raw)).strip() for raw in log_text.splitlines()]
-    lines = [text for text in lines if text]
+    lines = [text for text in lines if text and not NOISE.search(text)]
     for line in reversed(lines):
         if re.search(r"\b\w*(Error|Exception)\b", line) and not line.startswith(
             ("File ", "Traceback")
@@ -177,6 +181,28 @@ def welcome_notebook(session):
         "nbformat": 4,
         "nbformat_minor": 5,
     }
+
+
+def identity_files(user, uid):
+    """/etc/passwd and /etc/group for the console: the image does not know
+    the person's uid, and a shell without a name for it says so at every prompt."""
+    passwd = (
+        "root:x:0:0:root:/root:/bin/bash\n"
+        "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"
+        f"{user}:x:{uid}:{uid}:{user}:/home/{user}:/bin/bash\n"
+    )
+    group = f"root:x:0:\nnogroup:x:65534:\n{user}:x:{uid}:\n"
+    return passwd, group
+
+
+#: JupyterLab settings of every console: no news nor update checks (a
+#: pop-up about Jupyter's news is not what the person came for).
+LAB_SETTINGS = {
+    "@jupyterlab/apputils-extension/notification.jupyterlab-settings": {
+        "checkForUpdates": False,
+        "fetchNews": "false",
+    },
+}
 
 
 def lab_script(session):
@@ -335,6 +361,22 @@ class Agent:
             os.chmod(folder, 0o711)
             os.chown(home, uid, uid)
             os.chmod(home, 0o700)
+            passwd, group = identity_files(user, uid)
+            for etc, text in (("passwd", passwd), ("group", group)):
+                with open(os.path.join(folder, etc), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                os.chmod(os.path.join(folder, etc), 0o644)
+            for rel, value in LAB_SETTINGS.items():
+                path = os.path.join(home, ".jupyter", "lab", "user-settings", rel)
+                if not os.path.exists(path):
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as fh:
+                        json.dump(value, fh)
+                    walk = os.path.dirname(path)
+                    while walk != home:
+                        os.chown(walk, uid, uid)
+                        walk = os.path.dirname(walk)
+                    os.chown(path, uid, uid)
             if fresh:
                 notebook = os.path.join(home, "Bienvenida.ipynb")
                 with open(notebook, "w", encoding="utf-8") as fh:
@@ -369,6 +411,10 @@ class Agent:
                 f"{home}:/home/{user}",
                 "-v",
                 f"{MODELS}/hub:/lab/models:ro",
+                "-v",
+                f"{os.path.join(folder, 'passwd')}:/etc/passwd:ro",
+                "-v",
+                f"{os.path.join(folder, 'group')}:/etc/group:ro",
                 "-p",
                 f"{self.address}:{int(session['console_port'])}:8888",
                 "--shm-size",

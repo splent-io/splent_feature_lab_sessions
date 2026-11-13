@@ -120,3 +120,24 @@ def test_the_welcome_notebook_fits_the_booking(agent):
     code = agent.welcome_notebook(_session(mode="code", model=None))
     assert "openai" in str(model) and "Qwen/Qwen3-8B" in str(model)
     assert "torch" in str(code)
+
+
+def test_the_hub_warning_is_not_worth_showing(agent):
+    log = (
+        "Downloading model.safetensors\n"
+        "Warning: You are sending unauthenticated requests to the HF Hub. "
+        "Please set a HF_TOKEN to enable higher rate limits and faster downloads.\n"
+    )
+    assert agent.last_words(log) == "Downloading model.safetensors"
+
+
+def test_the_console_knows_the_person_by_name(agent):
+    passwd, group = agent.identity_files("ana", 2001)
+    assert "ana:x:2001:2001:ana:/home/ana:/bin/bash" in passwd
+    assert passwd.startswith("root:x:0:0:")
+    assert "ana:x:2001:" in group
+
+
+def test_the_console_does_not_fetch_news(agent):
+    (settings,) = agent.LAB_SETTINGS.values()
+    assert settings["fetchNews"] == "false" and settings["checkForUpdates"] is False
