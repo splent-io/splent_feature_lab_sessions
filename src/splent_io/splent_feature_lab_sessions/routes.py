@@ -42,6 +42,7 @@ def _helpers():
 
     return {
         "pretty": timeutil.pretty,
+        "pretty_range": timeutil.pretty_range,
         "nodes_label": nodes_label,
         "action_form": ActionForm(),
     }

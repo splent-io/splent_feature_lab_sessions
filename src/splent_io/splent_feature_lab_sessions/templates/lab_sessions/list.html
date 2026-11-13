@@ -1,14 +1,14 @@
 {% extends shell('app') %}
 
-{% block title %}{{ _('Sessions') }}{% endblock %}
+{% block title %}{{ _('My sessions') }}{% endblock %}
 
 {% block content %}
-<h1 class="h2 mb-1"><b>{{ _('Sessions') }}</b></h1>
-<p class="text-muted">{{ _('A session starts by itself when one of your bookings begins: JupyterLab and, if you booked one, the model. Ending it ends the booking; your files are kept in storage/past-sessions/ and «Continue» picks the session up again.') }}</p>
+<h1 class="h2 mb-1"><b>{{ _('My sessions') }}</b></h1>
+<p class="text-muted">{{ _('A session starts by itself when one of your bookings begins: JupyterLab and, if you booked one, the model. Ending it ends the booking. Your files are kept in your storage, and «Continue» picks the session up again.') }}</p>
 
 {% if rows %}
 <div class="table-responsive">
-<table class="table table-hover align-middle">
+<table class="table table-hover align-middle table-cards">
     <thead class="table-dark">
         <tr><th>{{ _('Session') }}</th><th>{{ _('Machine') }}</th><th>{{ _('When') }}</th><th>{{ _('Status') }}</th><th class="text-end"></th></tr>
     </thead>
@@ -16,12 +16,12 @@
     {% for r in rows %}
         {% set on = r.end > now %}
         <tr>
-            <td>{% if on %}<a href="{{ url_for('lab_sessions.session', reservation_id=r.id) }}"><b>{{ r.model if r.mode == 'model' else _('JupyterLab with the GPU') }}</b></a>{% else %}<b>{{ r.model if r.mode == 'model' else _('JupyterLab with the GPU') }}</b>{% endif %}
+            <td data-label="{{ _('Session') }}">{% if on %}<a href="{{ url_for('lab_sessions.session', reservation_id=r.id) }}"><b>{{ r.model if r.mode == 'model' else _('JupyterLab with the GPU') }}</b></a>{% else %}<b>{{ r.model if r.mode == 'model' else _('JupyterLab with the GPU') }}</b>{% endif %}
                 <br><span class="small text-muted">{{ _('%(gb)s GB of RAM', gb=r.memory_gb) }}{% if r.note %} · {{ r.note }}{% endif %}</span></td>
-            <td class="text-nowrap">{{ nodes_label(r.node_list) }}</td>
-            <td class="text-nowrap">{{ pretty(r.start) }}<br>→ {{ pretty(r.end) }}</td>
-            <td>{% if on %}<span class="badge bg-success">{{ _('Running') }}</span>{% else %}<span class="badge bg-secondary">{{ _('Ended') }}</span>{% if r.id in saved %}<br><span class="small text-muted">{{ _('Files in %(folder)s', folder='storage/' ~ saved_folder(r.id)) }}</span>{% endif %}{% endif %}</td>
-            <td class="text-end">
+            <td data-label="{{ _('Machine') }}">{{ nodes_label(r.node_list) }}</td>
+            <td data-label="{{ _('When') }}" class="text-nowrap">{{ pretty_range(r.start, r.end) }}</td>
+            <td data-label="{{ _('Status') }}">{% if on %}<span class="badge bg-success">{{ _('Running') }}</span>{% else %}<span class="badge bg-secondary">{{ _('Ended') }}</span>{% if r.id in saved %}<br><span class="small text-muted">{{ _('Files in %(folder)s', folder='storage/' ~ saved_folder(r.id)) }}</span>{% endif %}{% endif %}</td>
+            <td class="text-end table-cards__actions">
                 <div class="d-inline-flex flex-wrap gap-2 justify-content-end">
                 {% if on %}
                 <a class="btn btn-primary btn-sm" href="{{ url_for('lab_sessions.session', reservation_id=r.id) }}">{{ _('Open') }}</a>
@@ -51,10 +51,13 @@
 </table>
 </div>
 {% else %}
-<p class="mb-1">{{ _('You have had no session yet.') }}</p>
-<div class="d-flex flex-wrap gap-2 mt-3">
-    <a class="btn btn-primary" href="{{ url_for('reservations.new') }}">{{ _('Book') }}</a>
-    <a class="btn btn-outline-primary" href="{{ url_for('reservations.mine') }}">{{ _('My bookings') }}</a>
+<div class="empty-state">
+    <p class="empty-state__title">{{ _('You have had no session yet.') }}</p>
+    <p class="empty-state__text">{{ _('Book a model or the GPU: when the booking begins, its session appears here.') }}</p>
+    <div class="empty-state__actions">
+        <a class="btn btn-primary btn-sm" href="{{ url_for('reservations.new') }}">{{ _('Book') }}</a>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('reservations.mine') }}">{{ _('My bookings') }}</a>
+    </div>
 </div>
 {% endif %}
 {% endblock %}

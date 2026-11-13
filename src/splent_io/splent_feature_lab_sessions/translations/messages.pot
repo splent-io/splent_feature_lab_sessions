@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-13 22:54+0000\n"
+"POT-Creation-Date: 2026-11-13 23:21+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -22,6 +22,8 @@ msgid "My space"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/__init__.py:41
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
 msgid "My sessions"
 msgstr ""
 
@@ -29,11 +31,11 @@ msgstr ""
 msgid "Open session"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:137
+#: src/splent_io/splent_feature_lab_sessions/routes.py:138
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:144
+#: src/splent_io/splent_feature_lab_sessions/routes.py:145
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
@@ -74,7 +76,7 @@ msgid "This console belongs to a booking that is not yours or is no longer on."
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:6
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:57
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:59
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:9
 msgid "My bookings"
 msgstr ""
@@ -132,32 +134,30 @@ msgstr ""
 msgid "The model did not answer: %(why)s"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
-msgid "Sessions"
-msgstr ""
-
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:7
 msgid ""
 "A session starts by itself when one of your bookings begins: JupyterLab "
-"and, if you booked one, the model. Ending it ends the booking; your files"
-" are kept in storage/past-sessions/ and «Continue» picks the session up "
-"again."
+"and, if you booked one, the model. Ending it ends the booking. Your files"
+" are kept in your storage, and «Continue» picks the session up again."
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:19
 msgid "Session"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:21
 msgid "Machine"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:22
 msgid "When"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:23
 msgid "Status"
 msgstr ""
 
@@ -207,11 +207,17 @@ msgstr ""
 msgid "Book again"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:54
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:55
 msgid "You have had no session yet."
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:56
+msgid ""
+"Book a model or the GPU: when the booking begins, its session appears "
+"here."
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:58
 msgid "Book"
 msgstr ""
 

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-13 22:54+0000\n"
+"POT-Creation-Date: 2026-11-13 23:21+0000\n"
 "PO-Revision-Date: 2026-11-13 20:09+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: es\n"
@@ -23,6 +23,8 @@ msgid "My space"
 msgstr "Mi espacio"
 
 #: src/splent_io/splent_feature_lab_sessions/__init__.py:41
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
 msgid "My sessions"
 msgstr "Mis sesiones"
 
@@ -30,13 +32,13 @@ msgstr "Mis sesiones"
 msgid "Open session"
 msgstr "Abrir sesión"
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:137
+#: src/splent_io/splent_feature_lab_sessions/routes.py:138
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 "No se pudo arrancar ahora. Elige otro momento; los archivos siguen en "
 "storage."
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:144
+#: src/splent_io/splent_feature_lab_sessions/routes.py:145
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
@@ -82,7 +84,7 @@ msgid "This console belongs to a booking that is not yours or is no longer on."
 msgstr "Esta consola es de una reserva que no es tuya o que ya no está en marcha."
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:6
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:57
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:59
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/over.html:9
 msgid "My bookings"
 msgstr "Mis reservas"
@@ -140,35 +142,30 @@ msgstr "Cómo lo ha pensado"
 msgid "The model did not answer: %(why)s"
 msgstr "El modelo no ha respondido: %(why)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
-msgid "Sessions"
-msgstr "Sesiones"
-
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:7
 msgid ""
 "A session starts by itself when one of your bookings begins: JupyterLab "
-"and, if you booked one, the model. Ending it ends the booking; your files"
-" are kept in storage/past-sessions/ and «Continue» picks the session up "
-"again."
-msgstr ""
-"Una sesión arranca sola cuando empieza una de tus reservas: JupyterLab y,"
-" si lo reservaste, el modelo. Terminarla termina la reserva; tus archivos"
-" se guardan en storage/past-sessions/ y «Continuar» retoma la sesión."
+"and, if you booked one, the model. Ending it ends the booking. Your files"
+" are kept in your storage, and «Continue» picks the session up again."
+msgstr "Una sesión arranca sola cuando empieza una de tus reservas: JupyterLab y, si lo reservaste, el modelo. Al terminarla termina la reserva. Tus archivos se guardan en tu almacén y «Continuar» retoma la sesión."
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:19
 msgid "Session"
 msgstr "Sesión"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:21
 msgid "Machine"
 msgstr "Equipo"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:22
 msgid "When"
 msgstr "Cuándo"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:13
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:23
 msgid "Status"
 msgstr "Estado"
 
@@ -220,11 +217,17 @@ msgstr "Continuar"
 msgid "Book again"
 msgstr "Reservar otra vez"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:54
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:55
 msgid "You have had no session yet."
 msgstr "Aún no has tenido ninguna sesión."
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:56
+msgid ""
+"Book a model or the GPU: when the booking begins, its session appears "
+"here."
+msgstr "Reserva un modelo o la GPU: cuando empiece la reserva, su sesión aparecerá aquí."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:58
 msgid "Book"
 msgstr "Reservar"
 
@@ -388,4 +391,24 @@ msgstr "Descargando el modelo…"
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:107
 msgid "Starting the model…"
 msgstr "Arrancando el modelo…"
+
+#~ msgid "Sessions"
+#~ msgstr "Sesiones"
+
+#~ msgid ""
+#~ "A session starts by itself when "
+#~ "one of your bookings begins: JupyterLab"
+#~ " and, if you booked one, the "
+#~ "model. Ending it ends the booking; "
+#~ "your files are kept in storage/past-"
+#~ "sessions/ and «Continue» picks the "
+#~ "session up again."
+#~ msgstr ""
+#~ "Una sesión arranca sola cuando empieza"
+#~ " una de tus reservas: JupyterLab y,"
+#~ " si lo reservaste, el modelo. "
+#~ "Terminarla termina la reserva; tus "
+#~ "archivos se guardan en storage/past-"
+#~ "sessions/ y «Continuar» retoma la "
+#~ "sesión."
 
