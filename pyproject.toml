@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "splent_feature_lab_sessions"
-version = "0.1.4"
+version = "0.1.5"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "LGPL-3.0-or-later"
@@ -43,9 +43,9 @@ description = "What a booking runs on its machine while it is on: the model behi
 archetype = "full"
 
 [tool.splent.contract.provides]
-routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/state", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
+routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
 blueprints = ["lab_sessions_bp"]
-models     = ["LabSession"]
+models     = ["CachedModel", "LabSession", "SavedSession", "SessionResume"]
 commands   = []
 hooks      = []
 services   = ["LabSessionService"]
@@ -61,8 +61,8 @@ signals  = []
 
 [tool.splent.contract.extensible]
 services  = ["LabSessionService"]
-templates = ["lab_sessions/blocked.html", "lab_sessions/chat.html", "lab_sessions/none.html", "lab_sessions/over.html", "lab_sessions/session.html"]
-models    = ["LabSession"]
+templates = ["lab_sessions/blocked.html", "lab_sessions/chat.html", "lab_sessions/list.html", "lab_sessions/over.html", "lab_sessions/session.html"]
+models    = ["CachedModel", "LabSession", "SavedSession", "SessionResume"]
 hooks     = []
 routes    = true
 
