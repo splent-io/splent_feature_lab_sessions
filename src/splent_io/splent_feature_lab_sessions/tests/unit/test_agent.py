@@ -152,3 +152,61 @@ def test_the_console_knows_the_person_by_name(agent):
 def test_the_console_does_not_fetch_news(agent):
     (settings,) = agent.LAB_SETTINGS.values()
     assert settings["fetchNews"] == "false" and settings["checkForUpdates"] is False
+
+
+def test_only_complete_downloads_count_as_cached(agent, tmp_path):
+    hub = tmp_path / "hub"
+    done = hub / "models--openai--gpt-oss-20b"
+    (done / "snapshots" / "abc").mkdir(parents=True)
+    (done / "blobs").mkdir()
+    (done / "blobs" / "x").write_text("")
+    half = hub / "models--Qwen--Qwen3-8B"
+    (half / "snapshots" / "def").mkdir(parents=True)
+    (half / "blobs").mkdir()
+    (half / "blobs" / "y.incomplete").write_text("")
+    (hub / "models--google--gemma-3-27b-it" / "blobs").mkdir(parents=True)
+    (hub / ".locks").mkdir()
+    (hub / "datasets--a--b" / "snapshots" / "1").mkdir(parents=True)
+    assert agent.cached_models(str(tmp_path)) == ["openai/gpt-oss-20b"]
+    assert agent.cached_models(str(tmp_path / "missing")) == []
+
+
+def test_the_home_is_kept_without_caches_links_or_big_files(agent, tmp_path):
+    home, dst = tmp_path / "home", tmp_path / "kept"
+    (home / "work").mkdir(parents=True)
+    (home / "work" / "notes.ipynb").write_text("{}")
+    (home / "work" / "big.bin").write_bytes(b"x" * 300)
+    (home / ".cache" / "pip").mkdir(parents=True)
+    (home / ".cache" / "pip" / "wheel").write_text("w")
+    (home / "work" / ".ipynb_checkpoints").mkdir()
+    (home / "storage").symlink_to("/lab/storage")
+    (home / "models-readonly").symlink_to("/lab/models")
+    (home / "work" / "link").symlink_to("notes.ipynb")
+    copied, skipped = agent.copy_home(str(home), str(dst), 10_000, 200)
+    assert (dst / "work" / "notes.ipynb").read_text() == "{}"
+    assert (dst / "work" / "link").is_symlink()
+    assert not (dst / ".cache").exists()
+    assert not (dst / "work" / ".ipynb_checkpoints").exists()
+    assert not (dst / "storage").exists() and not (dst / "models-readonly").exists()
+    assert skipped == ["work/big.bin"] and copied == 2
+
+
+def test_what_goes_past_the_cap_is_listed(agent, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("a", "b", "c"):
+        (home / name).write_bytes(b"x" * 100)
+    copied, skipped = agent.copy_home(str(home), str(tmp_path / "kept"), 250, 1000)
+    assert copied == 200 and skipped == ["c"]
+    note = agent.saved_note({"id": 4, "what": "JupyterLab"}, skipped, 2, 10)
+    assert "session 4" in note and "  c" in note
+
+
+def test_a_continued_session_brings_back_its_files_once(agent):
+    script = agent.lab_script(_session(restore="session-4"))
+    assert "/lab/storage/past-sessions/session-4/." in script
+    assert ".spark-restored" in script
+    assert script.index("cp -a") < script.index("jupyter lab")
+    # Only a well-formed name reaches the shell.
+    assert "cp -a" not in agent.lab_script(_session(restore="x; rm -rf /"))
+    assert "cp -a" not in agent.lab_script(_session())

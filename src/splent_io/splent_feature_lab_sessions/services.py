@@ -28,7 +28,10 @@ from splent_io.splent_feature_lab_sessions.models import (
     READY,
     STARTING,
     STATES,
+    CachedModel,
     LabSession,
+    SavedSession,
+    SessionResume,
 )
 from splent_io.splent_feature_lab_sessions.repositories import LabSessionRepository
 
@@ -40,6 +43,96 @@ PORT_SPAN = 15000
 
 API_KEY = re.compile(r"^sk-spark-(\d{1,10})-([0-9a-f]{40})$")
 CONSOLE_PATH = re.compile(r"^/console/(\d{1,10})(?:/|$)")
+
+
+HF_NAME = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,95}$")
+
+
+def record_cache(node: int, names) -> None:
+    """Keep what the agent of ``node`` lists as downloaded, replacing what it
+    said before. Anything that does not look like a Hugging Face id is
+    dropped."""
+    if not isinstance(names, list):
+        return
+    keep = {str(n) for n in names[:500] if isinstance(n, str) and HF_NAME.match(n)}
+    had = {row.name: row for row in CachedModel.query.filter_by(node=node)}
+    for name, row in had.items():
+        if name not in keep:
+            db.session.delete(row)
+    now = utcnow()
+    for name in keep:
+        if name in had:
+            had[name].seen_at = now
+        else:
+            db.session.add(CachedModel(node=node, name=name, seen_at=now))
+    db.session.commit()
+
+
+def cached_by_node() -> dict[str, list[int]]:
+    """Each downloaded model (lowercase id) and the machines that have it."""
+    out = {}
+    try:
+        rows = CachedModel.query.order_by(CachedModel.node).all()
+    except Exception:  # the table is not there yet (before the migration)
+        db.session.rollback()
+        return {}
+    for row in rows:
+        out.setdefault(row.name.lower(), []).append(row.node)
+    return out
+
+
+def cached_names() -> dict[str, list[int]]:
+    """For reservations: the models the machines have downloaded, and where."""
+    return cached_by_node()
+
+
+def saved_folder(reservation_id: int) -> str:
+    """Where the agent keeps a session's home, inside its owner's storage."""
+    return f"past-sessions/session-{int(reservation_id)}"
+
+
+def _quiet(query):
+    """Run ``query()``; before the migration the tables are not there."""
+    try:
+        return query()
+    except Exception:
+        db.session.rollback()
+        return None
+
+
+def saved_ids(ids) -> set[int]:
+    """Which of these sessions were kept in storage."""
+    ids = list(ids)
+    if not ids:
+        return set()
+    rows = _quiet(
+        lambda: SavedSession.query.filter(SavedSession.reservation_id.in_(ids)).all()
+    )
+    return {row.reservation_id for row in rows or []}
+
+
+def resumed_from(reservation_id: int):
+    """The session a booking continues, None if it starts afresh."""
+    row = _quiet(lambda: db.session.get(SessionResume, reservation_id))
+    return row.from_id if row else None
+
+
+def continue_window(old, now):
+    """(start, end) in UTC for continuing ``old`` at ``now``: from the
+    :00 or :30 under way (local time) for as long as ``old`` lasted, rounded
+    up to half hours; half an hour more if less than 20 minutes were left."""
+    from datetime import timedelta
+
+    from splent_io.splent_feature_reservations import timeutil
+
+    local = timeutil.to_local(now).replace(second=0, microsecond=0)
+    start_local = local - timedelta(minutes=local.minute % 30)
+    lasted = max((old.end - old.start).total_seconds(), 1)
+    halves = max(1, -(-int(lasted) // 1800))
+    end_local = start_local + timedelta(minutes=30 * halves)
+    if (end_local - local) < timedelta(minutes=20):
+        end_local += timedelta(minutes=30)
+    return timeutil.to_utc(start_local), timeutil.to_utc(end_local)
 
 
 def utcnow() -> datetime:
@@ -137,15 +230,44 @@ class LabSessionService(BaseService):
                 return r
         return None
 
+    def history_of(self, user, now=None, limit=100):
+        """The person's sessions, the one on now and the ones that are over,
+        newest first: confirmed bookings that have started."""
+        from splent_io.splent_feature_reservations.models import CONFIRMED, Reservation
+
+        now = now or utcnow()
+        return (
+            Reservation.query.filter(
+                Reservation.user_id == user.id,
+                Reservation.status == CONFIRMED,
+                Reservation.start <= now,
+            )
+            .order_by(Reservation.start.desc(), Reservation.id.desc())
+            .limit(limit)
+            .all()
+        )
+
     def wanted(self, node: int, now=None) -> list[dict]:
         """What the agent of ``node`` should be running, one entry per booking.
         A booking runs on its first machine."""
         from splent_io.splent_feature_reservations.models import MODE_MODEL
 
         sessions = []
-        for r in self.on_now(now):
-            if not r.node_list or r.node_list[0] != node or r.user is None:
-                continue
+        on = [
+            r
+            for r in self.on_now(now)
+            if r.node_list and r.node_list[0] == node and r.user is not None
+        ]
+        resumes = {
+            row.reservation_id: row.from_id
+            for row in _quiet(
+                lambda: SessionResume.query.filter(
+                    SessionResume.reservation_id.in_([r.id for r in on] or [0])
+                ).all()
+            )
+            or []
+        }
+        for r in on:
             username, uid = _storage_account(r.user)
             model = r.mode == MODE_MODEL
             model_port, console_port = ports(r.id)
@@ -163,9 +285,60 @@ class LabSessionService(BaseService):
                     "api_key": api_key(r.id) if model else None,
                     "console_token": console_token(r.id),
                     "until": r.end.replace(microsecond=0).isoformat() + "Z",
+                    "restore": f"session-{resumes[r.id]}"
+                    if r.id in resumes and uid
+                    else None,
                 }
             )
         return sessions
+
+    # -- kept homes and continuing -----------------------------------------
+
+    def record_saved(self, node: int, saved) -> int:
+        """Note the sessions whose home the agent of ``node`` kept. Only
+        bookings that ran on that machine count; returns how many."""
+        from splent_io.splent_feature_reservations.models import Reservation
+
+        kept = 0
+        for item in saved[:100] if isinstance(saved, list) else []:
+            try:
+                reservation_id = int(item.get("id"))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            r = db.session.get(Reservation, reservation_id)
+            if r is None or not r.node_list or r.node_list[0] != node:
+                continue
+            row = db.session.get(SavedSession, reservation_id)
+            if row is None:
+                db.session.add(
+                    SavedSession(
+                        reservation_id=reservation_id,
+                        folder=saved_folder(reservation_id),
+                        saved_at=utcnow(),
+                    )
+                )
+            else:
+                row.saved_at = utcnow()
+            kept += 1
+        db.session.commit()
+        return kept
+
+    def continue_session(self, old, user, now=None):
+        """Book again what session ``old`` was, from the half hour under way
+        for as long as it lasted (in half hours, at least one), starting
+        with the files kept from it. Returns (booking or None, [errors])."""
+        from splent_framework.services.service_locator import service_proxy
+
+        now = now or utcnow()
+        start, end = continue_window(old, now)
+        r, errors = service_proxy("ReservationService").book(
+            user, old.model, old.memory_gb, old.mode, start, end, old.note or ""
+        )
+        if r is None:
+            return None, errors
+        db.session.add(SessionResume(reservation_id=r.id, from_id=old.id))
+        db.session.commit()
+        return r, []
 
     # -- what runs ---------------------------------------------------------
 

@@ -4,5 +4,8 @@
 <h1 class="h2 mb-3"><b>{{ _('This booking is not on') }}</b></h1>
 <p>{{ _('A session runs only while its booking is on: from %(start)s to %(end)s.', start=pretty(reservation.start), end=pretty(reservation.end)) }}</p>
 <p>{{ _('What you kept in your storage is still there.') }}</p>
-<a class="btn btn-primary" href="{{ url_for('reservations.mine') }}">{{ _('My bookings') }}</a>
+<div class="d-flex flex-wrap gap-2">
+<a class="btn btn-primary" href="{{ url_for('lab_sessions.mine') }}">{{ _('All sessions') }}</a>
+<a class="btn btn-outline-primary" href="{{ url_for('reservations.mine') }}">{{ _('My bookings') }}</a>
+</div>
 {% endblock %}

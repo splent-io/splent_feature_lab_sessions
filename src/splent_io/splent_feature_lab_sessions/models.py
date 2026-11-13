@@ -36,3 +36,52 @@ class LabSession(db.Model):
 
     def __repr__(self):
         return f"LabSession<{self.reservation_id} model={self.model_state} console={self.console_state}>"
+
+
+class CachedModel(db.Model):
+    """A model whose download is complete in a machine's shared cache, as
+    its agent last listed them: a booking of it starts without downloading."""
+
+    __tablename__ = "lab_cached_model"
+
+    node = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), primary_key=True)
+    seen_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def __repr__(self):
+        return f"CachedModel<{self.node} {self.name}>"
+
+
+class SavedSession(db.Model):
+    """A session whose home its agent kept in the owner's storage when it
+    ended (``folder``, relative to it): it can be continued."""
+
+    __tablename__ = "lab_saved_session"
+
+    reservation_id = db.Column(
+        db.Integer,
+        db.ForeignKey("reservation.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    folder = db.Column(db.String(120), nullable=False)
+    saved_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def __repr__(self):
+        return f"SavedSession<{self.reservation_id} {self.folder}>"
+
+
+class SessionResume(db.Model):
+    """A booking that continues an earlier session: its home starts with the
+    files kept from ``from_id``."""
+
+    __tablename__ = "lab_session_resume"
+
+    reservation_id = db.Column(
+        db.Integer,
+        db.ForeignKey("reservation.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    from_id = db.Column(db.Integer, nullable=False)
+
+    def __repr__(self):
+        return f"SessionResume<{self.reservation_id} from {self.from_id}>"

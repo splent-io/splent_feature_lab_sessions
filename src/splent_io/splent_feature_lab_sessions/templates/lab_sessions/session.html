@@ -42,6 +42,7 @@
       <div class="ls-what"><b>JupyterLab</b><small>{{ _('Notebooks, a terminal and your files, in the browser.') }}</small></div>
       {{ badge('console', state.console) }}
     </div>
+    <p class="small text-muted mt-2 mb-0">{% if resumed %}{{ _('This session continues session %(num)s: its files are in your home.', num=resumed) }} {% endif %}{{ _('When it ends, the files of your home are kept in storage/past-sessions/ and you can continue from them.') }}</p>
     {% if reservation.node_list|length > 1 %}
     <p class="small text-muted mt-2 mb-0">{{ _('A session runs on the first machine of the booking; using both machines together is not available yet.') }}</p>
     {% endif %}
@@ -50,6 +51,8 @@
       {% if reservation.mode == 'model' %}
       <a class="btn btn-outline-primary{% if state.model != 'ready' %} disabled{% endif %}" data-ls-open="model" href="{{ url_for('lab_sessions.chat', reservation_id=reservation.id) }}">{{ _('Chat with the model') }}</a>
       {% endif %}
+      {% set r = reservation %}{% set back = url_for('lab_sessions.mine') %}{% set small = false %}
+      <span class="ms-auto">{% include 'lab_sessions/_end_form.html' %}</span>
     </div>
   </div>
 

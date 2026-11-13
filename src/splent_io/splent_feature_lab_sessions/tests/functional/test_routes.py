@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from splent_framework.db import db
-from splent_framework.helpers.test_helpers_auth import login
+from splent_framework.helpers.test_helpers_auth import login, logout
 from splent_io.splent_feature_auth.models import User
 from splent_io.splent_feature_lab_sessions.services import (
     api_key,
@@ -300,7 +300,9 @@ def test_the_session_page_has_the_way_in(test_client):
     with test_client.application.app_context():
         assert api_key(rid) in html
     assert f"/console/{rid}/" in html and f"/sessions/{rid}/chat" in html
-    assert test_client.get("/sessions").headers["Location"].endswith(f"/sessions/{rid}")
+    assert f'href="/sessions/{rid}"' in test_client.get("/sessions").get_data(
+        as_text=True
+    )
     assert test_client.get(f"/sessions/{rid}/chat").status_code == 200
 
 
@@ -319,10 +321,8 @@ def test_a_finished_booking_says_so(test_client):
     login(test_client, "ana@us.es", "test1234")
     assert test_client.get(f"/sessions/{rid}").status_code == 410
     assert test_client.get(f"/sessions/{rid}/state").get_json() == {"over": True}
-    page = test_client.get("/sessions")
-    assert page.status_code == 200
-    html = page.get_data(as_text=True)
-    assert "/book" in html and "/my-bookings" in html
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert 'href="/sessions"' in html and "/my-bookings" in html
 
 
 def test_sessions_has_its_place_in_the_menu(test_client):
@@ -362,3 +362,157 @@ def test_the_bookings_table_and_the_header_lead_to_the_session(test_client):
     login(test_client, "ana@us.es", "test1234")
     html = test_client.get("/my-bookings").get_data(as_text=True)
     assert html.count(f'href="/sessions/{rid}"') >= 2
+
+
+def test_sessions_lists_the_one_on_now_and_the_ones_that_are_over(test_client):
+    ana = _user(test_client, "ana@us.es")
+    bea = _user(test_client, "bea@us.es")
+    on = _booking(test_client, ana)
+    over = _booking(test_client, ana, mode="code", starts=-30, hours=2)
+    _booking(test_client, ana, starts=-50, hours=1, status=CANCELLED)
+    _booking(test_client, ana, starts=5)
+    _booking(test_client, bea)
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get("/sessions").get_data(as_text=True)
+    assert html.count("<tr>") == 3  # the header, the one on now, the one over
+    assert f'href="/sessions/{on}"' in html and f"/sessions/{over}" not in html
+    assert "En curso" in html and "Terminada" in html
+    assert "/book?mode=code" in html  # book the one that is over again
+    assert html.index(f"/sessions/{on}") < html.index("/book?mode=code")
+
+
+def test_sessions_with_none_yet_says_how_to_get_one(test_client):
+    _user(test_client, "ana@us.es")
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get("/sessions").get_data(as_text=True)
+    assert "/book" in html and "/my-bookings" in html and "<table" not in html
+
+
+def test_a_session_can_be_ended_from_its_page(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert f'action="/bookings/{rid}/cancel"' in html
+    assert 'name="back" value="/sessions"' in html
+    assert "data-confirm=" in html
+    out = test_client.post(f"/bookings/{rid}/cancel", data={"back": "/sessions"})
+    assert out.headers["Location"].endswith("/sessions")
+    assert test_client.get(f"/sessions/{rid}").status_code == 410
+    assert _agent(test_client, 1).get_json()["sessions"] == []
+
+
+def test_the_agents_say_which_models_they_have_downloaded(test_client):
+    from splent_io.splent_feature_lab_sessions.services import cached_by_node
+    from splent_io.splent_feature_reservations.registry import cached_where
+
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    def report(node, cached):
+        return test_client.post(
+            f"/sessions/api/node/{node}",
+            json={"sessions": [], "cached": cached},
+            headers=headers,
+        )
+
+    assert (
+        report(1, ["Qwen/Qwen3-8B", "openai/gpt-oss-20b", "../etc", 7]).status_code
+        == 200
+    )
+    assert report(2, ["Qwen/Qwen3-8B"]).status_code == 200
+    with test_client.application.app_context():
+        assert cached_by_node() == {
+            "qwen/qwen3-8b": [1, 2],
+            "openai/gpt-oss-20b": [1],
+        }
+    # What a machine says replaces what it said before.
+    report(1, ["openai/gpt-oss-20b"])
+    # A report without the list leaves it as it was.
+    test_client.post("/sessions/api/node/2", json={"sessions": []}, headers=headers)
+    with test_client.application.app_context():
+        assert cached_where() == {"qwen/qwen3-8b": [2], "openai/gpt-oss-20b": [1]}
+
+
+def _kept(client, node, ids):
+    return client.post(
+        f"/sessions/api/node/{node}",
+        json={"sessions": [], "saved": [{"id": i} for i in ids]},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+
+
+def test_a_kept_session_can_be_continued_with_its_files(test_client):
+    from splent_io.splent_feature_lab_storage.models import StorageAccount
+
+    ana = _user(test_client, "ana@us.es")
+    with test_client.application.app_context():
+        db.session.add(
+            StorageAccount(user_id=ana, username="ana", uid=3001, status="ready")
+        )
+        db.session.commit()
+    old = _booking(test_client, ana, starts=-3, hours=2)
+    # Only the machine it ran on can say it kept it.
+    assert _kept(test_client, 2, [old]).status_code == 200
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get("/sessions").get_data(as_text=True)
+    assert f"/sessions/{old}/continue" not in html
+    assert _kept(test_client, 1, [old, "x", 99999]).status_code == 200
+    html = test_client.get("/sessions").get_data(as_text=True)
+    assert f'action="/sessions/{old}/continue"' in html
+    assert f"storage/past-sessions/session-{old}" in html
+    assert ">Continuar</button>" in html
+
+    out = test_client.post(f"/sessions/{old}/continue")
+    assert out.status_code == 302
+    new = int(out.headers["Location"].rstrip("/").rsplit("/", 1)[1])
+    assert new != old
+    with test_client.application.app_context():
+        r = db.session.get(Reservation, new)
+        # The same model; its memory is what booking it asks for today.
+        assert r.model == "Qwen/Qwen3-8B" and r.mode == "model"
+        assert r.start <= _now() < r.end
+        assert timedelta(hours=2) <= r.end - r.start <= timedelta(hours=2, minutes=30)
+        node = r.node_list[0]
+    [session] = _agent(test_client, node).get_json()["sessions"]
+    assert session["id"] == new and session["restore"] == f"session-{old}"
+    page = test_client.get(f"/sessions/{new}").get_data(as_text=True)
+    assert f"continúa la sesión {old}" in page
+
+
+def test_only_a_kept_session_of_yours_that_is_over_continues(test_client):
+    ana = _user(test_client, "ana@us.es")
+    _user(test_client, "bea@us.es")
+    over = _booking(test_client, ana, starts=-3, hours=2)
+    unkept = _booking(test_client, ana, starts=-6, hours=2)
+    on = _booking(test_client, ana)
+    _kept(test_client, 1, [over, on])
+    login(test_client, "bea@us.es", "test1234")
+    assert test_client.post(f"/sessions/{over}/continue").status_code == 404
+    logout(test_client)
+    login(test_client, "ana@us.es", "test1234")
+    assert test_client.post(f"/sessions/{unkept}/continue").status_code == 404
+    assert test_client.post(f"/sessions/{on}/continue").status_code == 409
+    # Without a storage folder it still books; the agent has nothing to
+    # bring back.
+    out = test_client.post(f"/sessions/{over}/continue")
+    assert out.status_code == 302
+
+
+def test_a_continued_session_lasts_what_the_old_one_did(test_client):
+    from splent_io.splent_feature_lab_sessions.services import continue_window
+    from splent_io.splent_feature_reservations import timeutil
+
+    class Old:
+        start = datetime(2026, 11, 13, 9, 0)
+        end = datetime(2026, 11, 13, 10, 10)  # ended early
+
+    with test_client.application.app_context():
+        now = timeutil.to_utc(datetime(2026, 11, 13, 17, 12))
+        start, end = continue_window(Old, now)
+        assert timeutil.to_local(start) == datetime(2026, 11, 13, 17, 0)
+        assert timeutil.to_local(end) == datetime(2026, 11, 13, 18, 30)
+        # Less than 20 minutes left: half an hour more.
+        now = timeutil.to_utc(datetime(2026, 11, 13, 17, 25))
+        Old.end = datetime(2026, 11, 13, 9, 20)
+        start, end = continue_window(Old, now)
+        assert timeutil.to_local(end) == datetime(2026, 11, 13, 18, 0)

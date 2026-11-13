@@ -13,7 +13,9 @@ containers, labelled ``spark.session=<id>``:
 * ``spark-s<id>-lab``: JupyterLab for the owner, as the owner's uid, at
   ``/console/<id>/``. ~/storage is the owner's folder in /almacen/home (it
   stays), ~/models-readonly the shared cache; the rest of the home lives
-  in /var/lib/spark-sessions/<id> and is deleted with the session.
+  in /var/lib/spark-sessions/<id>. When the session is over that home is
+  copied, as the owner, to ~/storage/past-sessions/session-<id> and then
+  deleted; a session that continues an earlier one starts with its copy.
 
 Both listen only on SPARK_SESSIONS_ADDRESS (the WireGuard address the
 portal's gateway reaches): nobody gets to them but through the portal.
@@ -34,22 +36,58 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.1.1"
+VERSION = "1.3.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
 LABEL = "spark.session"
 NOBODY_UID = 2999
+PAST = "past-sessions"
+#: What is not worth keeping from a home: caches the next session rebuilds.
+NOT_SAVED = {".cache", "__pycache__", ".ipynb_checkpoints", ".triton", ".nv"}
+#: The top of the home: the links the session makes again.
+NOT_SAVED_TOP = {"storage", "models-readonly", "models"}
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
 
 
 # -- pure parts (tested) ----------------------------------------------------
+
+
+def cached_models(root=MODELS):
+    """The Hugging Face ids whose download is complete in the shared cache
+    (``models--org--name`` with a snapshot and no ``.incomplete`` blob)."""
+    hub = os.path.join(root, "hub")
+    try:
+        entries = sorted(os.listdir(hub))
+    except OSError:
+        return []
+    out = []
+    for entry in entries:
+        if not entry.startswith("models--"):
+            continue
+        base = os.path.join(hub, entry)
+        try:
+            if not os.listdir(os.path.join(base, "snapshots")):
+                continue
+        except OSError:
+            continue
+        try:
+            if any(
+                n.endswith(".incomplete")
+                for n in os.listdir(os.path.join(base, "blobs"))
+            ):
+                continue
+        except OSError:
+            pass
+        out.append(entry[len("models--") :].replace("--", "/", 1))
+    return out[:500]
 
 
 def sessions_url(telemetry_url, node):
@@ -139,7 +177,9 @@ def welcome_notebook(session):
         "- **`storage/`** is your own folder: what you save there stays.\n"
         "- **`models-readonly/`** holds the models already downloaded on the"
         " machine: load them from there, but save your work elsewhere.\n"
-        "- Everything else, this notebook included, is deleted when the booking ends.",
+        "- When the booking ends, everything else (this notebook too) is kept in"
+        " `storage/past-sessions/`, and «Continue» on the Sessions page picks"
+        " it up again.",
     ]
     code = []
     if session.get("model"):
@@ -206,6 +246,77 @@ LAB_SETTINGS = {
 }
 
 
+def past_folder(user, sid):
+    """Where the home of session ``sid`` is kept, in the owner's storage."""
+    return os.path.join(STORAGE, user, PAST, f"session-{int(sid)}")
+
+
+def copy_home(src, dst, max_bytes, max_file):
+    """Copy the home ``src`` to ``dst`` (run as the owner). Skips caches and
+    the session's own links, files over ``max_file`` and whatever would go
+    past ``max_bytes``; a file that cannot be written (the quota) is skipped
+    too. Returns (bytes copied, [relative paths skipped])."""
+    copied, skipped = 0, []
+    os.makedirs(dst, exist_ok=True)
+    for here, dirs, files in os.walk(src):
+        rel_dir = os.path.relpath(here, src)
+        top = rel_dir == "."
+        keep = []
+        for d in sorted(dirs):
+            path = os.path.join(here, d)
+            if d in NOT_SAVED or (top and d in NOT_SAVED_TOP):
+                continue
+            if os.path.islink(path):
+                files.append(d)
+                continue
+            keep.append(d)
+            os.makedirs(os.path.join(dst, rel_dir, d), exist_ok=True)
+        dirs[:] = keep
+        for f in sorted(files):
+            if top and f in NOT_SAVED_TOP:
+                continue
+            path = os.path.join(here, f)
+            rel = os.path.normpath(os.path.join(rel_dir, f))
+            target = os.path.join(dst, rel)
+            try:
+                if os.path.islink(path):
+                    if os.path.lexists(target):
+                        os.remove(target)
+                    os.symlink(os.readlink(path), target)
+                    continue
+                if not os.path.isfile(path):
+                    continue
+                size = os.path.getsize(path)
+                if size > max_file or copied + size > max_bytes:
+                    skipped.append(rel)
+                    continue
+                shutil.copy2(path, target)
+                copied += size
+            except OSError:
+                skipped.append(rel)
+                try:
+                    os.remove(target)
+                except OSError:
+                    pass
+    return copied, skipped
+
+
+def saved_note(session, skipped, max_file_gb, max_gb):
+    lines = [
+        f"Files of session {session.get('id')} ({session.get('what', '')}),",
+        "kept when it ended. «Continue» on the portal's Sessions page starts",
+        "a new session with them in its home. This folder is yours: delete",
+        "it whenever you like.",
+    ]
+    if skipped:
+        lines += [
+            "",
+            f"Not kept (over {max_file_gb:g} GB each, over {max_gb:g} GB in all,",
+            "or no room left in your storage):",
+        ] + [f"  {p}" for p in skipped[:200]]
+    return "\n".join(lines) + "\n"
+
+
 def lab_script(session):
     lines = [
         "set -e",
@@ -215,6 +326,18 @@ def lab_script(session):
         '[ -L "$HOME/models" ] && rm -f "$HOME/models" || true',
         'ln -sfn /lab/models "$HOME/models-readonly"',
     ]
+    restore = session.get("restore")
+    if restore and re.fullmatch(r"session-\d{1,10}", str(restore)):
+        # Continuing an earlier session: its kept files come back, once, as
+        # the owner (root cannot read storage). Small homes, so before the
+        # lab starts; the session shows "starting" meanwhile.
+        past = f"/lab/storage/{PAST}/{restore}"
+        lines.append(
+            f'if [ ! -e "$HOME/.spark-restored" ] && [ -d "{past}" ]; then'
+            f' cp -a "{past}/." "$HOME/" 2>/dev/null || true;'
+            ' rm -f "$HOME/README.txt"; fi'
+        )
+        lines.append('touch "$HOME/.spark-restored"')
     if session.get("model"):
         lines.append(
             "python -c 'import openai' 2>/dev/null || pip install --user -q openai || true"
@@ -291,11 +414,28 @@ class Agent:
         #: Nothing is removed before the portal has answered once: a machine
         #: that boots while the portal is down keeps its sessions.
         self.heard = False
+        #: The cache goes with the report once a minute, not every cycle.
+        self.next_cache = 0.0
+        self.max_save = float(env.get("SPARK_SESSIONS_SAVE_GB", "10") or 10)
+        self.max_file = float(env.get("SPARK_SESSIONS_SAVE_FILE_GB", "2") or 2)
+        #: Homes being copied to storage (session ids), and the copies done
+        #: that the portal has not heard about yet.
+        self.saving = set()
+        self.saved = []
+        self.lock = threading.Lock()
 
     # portal
 
     def talk(self, reports):
-        body = json.dumps({"sessions": reports}).encode()
+        payload = {"sessions": reports}
+        with self.lock:
+            saved = list(self.saved)
+        if saved:
+            payload["saved"] = saved
+        if time.monotonic() >= self.next_cache:
+            payload["cached"] = cached_models()
+            self.next_cache = time.monotonic() + 60
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(
             self.url,
             data=body,
@@ -307,7 +447,10 @@ class Agent:
             },
         )
         with urllib.request.urlopen(req, timeout=8) as res:
-            return json.loads(res.read() or b"{}").get("sessions") or []
+            answer = json.loads(res.read() or b"{}").get("sessions") or []
+        with self.lock:
+            self.saved = [s for s in self.saved if s not in saved]
+        return answer
 
     # containers
 
@@ -365,6 +508,16 @@ class Agent:
             os.chmod(folder, 0o711)
             os.chown(home, uid, uid)
             os.chmod(home, 0o700)
+            with open(os.path.join(folder, "owner.json"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "id": sid,
+                        "user": user,
+                        "uid": session.get("uid"),
+                        "what": session.get("model") or "JupyterLab",
+                    },
+                    fh,
+                )
             passwd, group = identity_files(user, uid)
             for etc, text in (("passwd", passwd), ("group", group)):
                 with open(os.path.join(folder, etc), "w", encoding="utf-8") as fh:
@@ -381,7 +534,7 @@ class Agent:
                         os.chown(walk, uid, uid)
                         walk = os.path.dirname(walk)
                     os.chown(path, uid, uid)
-            if fresh:
+            if fresh and not (session.get("uid") and session.get("restore")):
                 notebook = os.path.join(home, "Welcome.ipynb")
                 with open(notebook, "w", encoding="utf-8") as fh:
                     json.dump(
@@ -448,16 +601,81 @@ class Agent:
         docker("rm", "-f", name)
         log(f"spark-sessions: removed {name}")
 
+    def as_owner(self, uid, *args, timeout=3600):
+        """Run this file again as ``uid`` (storage is NFS with root_squash:
+        root cannot write there, the owner can). True if it went well."""
+        try:
+            done = subprocess.run(
+                [sys.executable, os.path.abspath(__file__), *map(str, args)],
+                user=uid,
+                group=uid,
+                extra_groups=[],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"spark-sessions: {args[0]} as {uid} failed: {e}")
+            return False
+        if done.returncode != 0:
+            log(f"spark-sessions: {args[0]} as {uid}: {done.stderr.strip()[-300:]}")
+        return done.returncode == 0
+
+    def save_then_delete(self, sid, folder):
+        """Keep the home of a session that is over in its owner's storage,
+        then delete its folder. Without an owner with storage it is only
+        deleted."""
+        try:
+            try:
+                with open(os.path.join(folder, "owner.json"), encoding="utf-8") as fh:
+                    owner = json.load(fh)
+            except (OSError, ValueError):
+                owner = {}
+            home = os.path.join(folder, "home")
+            uid, user = owner.get("uid"), owner.get("user")
+            if uid and user and os.path.isdir(os.path.join(STORAGE, user)):
+                dst = past_folder(user, sid)
+                ok = self.as_owner(
+                    int(uid),
+                    "save",
+                    home,
+                    dst,
+                    int(self.max_save * 2**30),
+                    int(self.max_file * 2**30),
+                    json.dumps(owner),
+                )
+                if ok:
+                    with self.lock:
+                        self.saved.append(
+                            {"id": sid, "folder": f"{PAST}/session-{sid}"}
+                        )
+                    log(f"spark-sessions: kept session {sid} in {dst}")
+            shutil.rmtree(folder, ignore_errors=True)
+            log(f"spark-sessions: deleted the files of session {sid}")
+        finally:
+            with self.lock:
+                self.saving.discard(sid)
+
     def tidy(self, wanted_ids):
-        """Delete the folders of sessions that are over."""
+        """Keep and delete the folders of sessions that are over, each in
+        its own thread: a big home takes a while over the network."""
         try:
             entries = os.listdir(ROOT)
         except OSError:
             return
         for entry in entries:
-            if entry.isdigit() and int(entry) not in wanted_ids:
-                shutil.rmtree(os.path.join(ROOT, entry), ignore_errors=True)
-                log(f"spark-sessions: deleted the files of session {entry}")
+            if not entry.isdigit() or int(entry) in wanted_ids:
+                continue
+            sid = int(entry)
+            with self.lock:
+                if sid in self.saving:
+                    continue
+                self.saving.add(sid)
+            threading.Thread(
+                target=self.save_then_delete,
+                args=(sid, os.path.join(ROOT, entry)),
+                daemon=True,
+            ).start()
 
     # health
 
@@ -545,5 +763,25 @@ class Agent:
             time.sleep(max(self.interval - (time.monotonic() - started), 1.0))
 
 
+def owner_task(argv):
+    """What the agent runs as the owner: ``save <home> <dst> <max> <max file>
+    <owner json>``."""
+    if argv[0] == "save":
+        home, dst, max_bytes, max_file, owner = argv[1:6]
+        max_bytes, max_file = int(max_bytes), int(max_file)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        _copied, skipped = copy_home(home, dst, max_bytes, max_file)
+        with open(os.path.join(dst, "README.txt"), "w", encoding="utf-8") as fh:
+            fh.write(
+                saved_note(
+                    json.loads(owner), skipped, max_file / 2**30, max_bytes / 2**30
+                )
+            )
+        return 0
+    return 2
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        sys.exit(owner_task(sys.argv[1:]))
     sys.exit(Agent(os.environ).run())

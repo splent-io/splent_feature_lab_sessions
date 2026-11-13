@@ -7,6 +7,7 @@ import json
 from flask import (
     abort,
     current_app,
+    flash,
     jsonify,
     make_response,
     redirect,
@@ -14,12 +15,20 @@ from flask import (
     request,
     url_for,
 )
+from flask_babel import gettext as _
 from flask_login import current_user, login_required
 from splent_framework.managers.csrf_manager import exempt
 from splent_framework.services.service_locator import service_proxy
 
 from splent_io.splent_feature_lab_sessions import lab_sessions_bp
-from splent_io.splent_feature_lab_sessions.services import api_key, utcnow
+from splent_io.splent_feature_lab_sessions.services import (
+    api_key,
+    record_cache,
+    resumed_from,
+    saved_folder,
+    saved_ids,
+    utcnow,
+)
 
 sessions = service_proxy("LabSessionService")
 
@@ -28,9 +37,14 @@ MAX_BODY = 64 * 1024
 
 def _helpers():
     from splent_io.splent_feature_reservations import timeutil
+    from splent_io.splent_feature_reservations.forms import ActionForm
     from splent_io.splent_feature_reservations.services import nodes_label
 
-    return {"pretty": timeutil.pretty, "nodes_label": nodes_label}
+    return {
+        "pretty": timeutil.pretty,
+        "nodes_label": nodes_label,
+        "action_form": ActionForm(),
+    }
 
 
 def _no_store(response):
@@ -58,11 +72,21 @@ def _mine_on_now(reservation_id):
 @lab_sessions_bp.route("/sessions", methods=["GET"])
 @login_required
 def mine():
-    """The session on now, or a page that says there is none and how to get one."""
-    reservation = sessions.running_of(current_user)
-    if reservation is None:
-        return render_template("lab_sessions/none.html")
-    return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
+    """The person's sessions: the one on now and the ones that are over."""
+    now = utcnow()
+    rows = sessions.history_of(current_user, now)
+    return _no_store(
+        make_response(
+            render_template(
+                "lab_sessions/list.html",
+                rows=rows,
+                now=now,
+                saved=saved_ids(r.id for r in rows),
+                saved_folder=saved_folder,
+                **_helpers(),
+            )
+        )
+    )
 
 
 @lab_sessions_bp.route("/sessions/<int:reservation_id>", methods=["GET"])
@@ -83,10 +107,48 @@ def session(reservation_id):
                 if reservation.mode == "model"
                 else None,
                 base_url=request.host_url.rstrip("/") + "/v1",
+                resumed=resumed_from(reservation.id),
                 **_helpers(),
             )
         )
     )
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>/continue", methods=["POST"])
+@login_required
+def resume(reservation_id):
+    """Pick up a session that is over: a booking from now, as long as it
+    was, that starts with the files kept from it."""
+    from splent_io.splent_feature_reservations.forms import ActionForm
+    from splent_io.splent_feature_reservations.services import nodes_label
+
+    if not ActionForm().validate_on_submit():
+        abort(400)
+    old, on = _mine_on_now(reservation_id)
+    if on or old.status != "confirmed" or old.start > utcnow():
+        abort(409)
+    if reservation_id not in saved_ids([reservation_id]):
+        abort(404)
+    r, errors = sessions.continue_session(old, current_user)
+    if r is None:
+        for e in errors:
+            flash(e, "danger")
+        flash(
+            _("It could not start now. Pick another time; the files stay in storage."),
+            "warning",
+        )
+        return redirect(url_for("lab_sessions.mine"))
+    if r.status != "confirmed":
+        flash(
+            _(
+                "Booking on %(where)s awaiting approval: it starts with the files of session %(num)s once approved.",
+                where=nodes_label(r.node_list),
+                num=old.id,
+            ),
+            "warning",
+        )
+        return redirect(url_for("lab_sessions.mine"))
+    return redirect(url_for("lab_sessions.session", reservation_id=r.id))
 
 
 @lab_sessions_bp.route("/sessions/<int:reservation_id>/state", methods=["GET"])
@@ -196,4 +258,8 @@ def agent(node):
         sessions.record(
             node, payload.get("sessions") if isinstance(payload, dict) else None
         )
+        if isinstance(payload, dict) and "cached" in payload:
+            record_cache(node, payload.get("cached"))
+        if isinstance(payload, dict) and payload.get("saved"):
+            sessions.record_saved(node, payload.get("saved"))
     return _no_store(jsonify(sessions=sessions.wanted(node)))

@@ -1,0 +1,10 @@
+{# The button that ends a session that is on: it ends its booking, so the
+   machines free its memory. Asks first, in a modal. #}
+<form method="POST" action="{{ url_for('reservations.cancel', reservation_id=r.id) }}" class="m-0 d-inline"
+      data-confirm-tone="danger" data-confirm-title="{{ _('End session') }}"
+      data-confirm-button="{{ _('End session') }}"
+      data-confirm="{{ _('The session stops now and its booking ends, so its memory is free for others. Your files are kept in storage/past-sessions/, to continue from them.') }}">
+    {{ action_form.csrf_token }}
+    <input type="hidden" name="back" value="{{ back }}">
+    <button class="btn btn-outline-danger{{ ' btn-sm' if small }}" type="submit">{{ _('End session') }}</button>
+</form>

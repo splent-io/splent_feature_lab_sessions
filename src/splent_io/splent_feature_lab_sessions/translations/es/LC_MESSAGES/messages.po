@@ -239,15 +239,71 @@ msgstr "Arrancando el modelo…"
 msgid "Sessions"
 msgstr "Sesiones"
 
-msgid "You have no session on now."
-msgstr "Ahora no tienes ninguna sesión en marcha."
-
-msgid ""
-"A session starts by itself when one of your bookings begins: JupyterLab "
-"and, if you booked one, the model."
-msgstr ""
-"La sesión arranca sola cuando empieza una de tus reservas: JupyterLab y, "
-"si reservaste uno, el modelo."
-
 msgid "Book"
 msgstr "Reservar"
+
+msgid "Ended"
+msgstr "Terminada"
+
+msgid "End session"
+msgstr "Terminar sesión"
+
+msgid "You have had no session yet."
+msgstr "Aún no has tenido ninguna sesión."
+
+msgid "%(gb)s GB of RAM"
+msgstr "%(gb)s GB de RAM"
+
+msgid "Running"
+msgstr "En curso"
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "Book again"
+msgstr "Reservar otra vez"
+
+msgid "Machine"
+msgstr "Equipo"
+
+msgid "Session"
+msgstr "Sesión"
+
+msgid "Status"
+msgstr "Estado"
+
+msgid "All sessions"
+msgstr "Todas las sesiones"
+
+msgid "When"
+msgstr "Cuándo"
+
+msgid "A new session starts now, for as long as this one lasted, with the files it left in your home."
+msgstr "Empieza una sesión nueva ahora, tan larga como esta, con los archivos que dejó en tu home."
+
+msgid "A session starts by itself when one of your bookings begins: JupyterLab and, if you booked one, the model. Ending it ends the booking; your files are kept in storage/past-sessions/ and «Continue» picks the session up again."
+msgstr "Una sesión arranca sola cuando empieza una de tus reservas: JupyterLab y, si lo reservaste, el modelo. Terminarla termina la reserva; tus archivos se guardan en storage/past-sessions/ y «Continuar» retoma la sesión."
+
+msgid "Booking on %(where)s awaiting approval: it starts with the files of session %(num)s once approved."
+msgstr "Reserva en %(where)s pendiente de aprobación: arrancará con los archivos de la sesión %(num)s cuando se apruebe."
+
+msgid "Continue"
+msgstr "Continuar"
+
+msgid "Continue the session"
+msgstr "Continuar la sesión"
+
+msgid "Files in %(folder)s"
+msgstr "Archivos en %(folder)s"
+
+msgid "It could not start now. Pick another time; the files stay in storage."
+msgstr "No se pudo arrancar ahora. Elige otro momento; los archivos siguen en storage."
+
+msgid "The session stops now and its booking ends, so its memory is free for others. Your files are kept in storage/past-sessions/, to continue from them."
+msgstr "La sesión se para ahora y su reserva termina, así su memoria queda libre para otros. Tus archivos se guardan en storage/past-sessions/ para continuar desde ellos."
+
+msgid "This session continues session %(num)s: its files are in your home."
+msgstr "Esta sesión continúa la sesión %(num)s: sus archivos están en tu home."
+
+msgid "When it ends, the files of your home are kept in storage/past-sessions/ and you can continue from them."
+msgstr "Cuando termine, los archivos de tu home se guardan en storage/past-sessions/ y podrás continuar desde ellos."
