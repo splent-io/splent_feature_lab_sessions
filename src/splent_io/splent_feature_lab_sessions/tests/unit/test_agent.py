@@ -210,3 +210,28 @@ def test_a_continued_session_brings_back_its_files_once(agent):
     # Only a well-formed name reaches the shell.
     assert "cp -a" not in agent.lab_script(_session(restore="x; rm -rf /"))
     assert "cp -a" not in agent.lab_script(_session())
+
+
+def _started(agent, monkeypatch, tmp_path, name, env=None):
+    """Start ``name`` with docker faked; returns its env file as a dict."""
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "almacen"))
+    monkeypatch.setattr(agent.os, "chown", lambda *a: None)
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: (0, ""))
+    bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1", **(env or {})})
+    bot.start(name, _session())
+    which = "model.env" if name.endswith("-model") else "lab.env"
+    lines = (tmp_path / "7" / which).read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
+@pytest.mark.parametrize("name", ["spark-s7-lab", "spark-s7-model"])
+def test_the_containers_tell_the_time_in_madrid(agent, monkeypatch, tmp_path, name):
+    assert _started(agent, monkeypatch, tmp_path, name)["TZ"] == "Europe/Madrid"
+
+
+def test_the_zone_can_be_changed(agent, monkeypatch, tmp_path):
+    env = _started(
+        agent, monkeypatch, tmp_path, "spark-s7-lab", {"SPARK_SESSIONS_TZ": "UTC"}
+    )
+    assert env["TZ"] == "UTC"

@@ -26,7 +26,8 @@ reached.
 Configuration: /etc/spark-agent.env (SPARK_AGENT_NODE, SPARK_AGENT_URL,
 SPARK_AGENT_TOKEN, shared with spark-agent) and /etc/spark-sessions.env
 (SPARK_SESSIONS_ADDRESS and, optionally, HF_TOKEN for gated models,
-SPARK_SESSIONS_MAX_MODEL_LEN, the images). Secrets reach the containers
+SPARK_SESSIONS_MAX_MODEL_LEN, the images, SPARK_SESSIONS_TZ, default
+Europe/Madrid: the clock the containers show). Secrets reach the containers
 through 0600 env files, never through the command line.
 """
 
@@ -42,7 +43,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -403,6 +404,8 @@ class Agent:
         self.address = env.get("SPARK_SESSIONS_ADDRESS", "")
         self.hf_token = env.get("HF_TOKEN", "")
         self.max_len = env.get("SPARK_SESSIONS_MAX_MODEL_LEN", "32768")
+        # The images run in UTC; people read the time in Madrid.
+        self.tz = env.get("SPARK_SESSIONS_TZ", "Europe/Madrid")
         self.vllm_image = env.get(
             "SPARK_SESSIONS_VLLM_IMAGE", "nvcr.io/nvidia/vllm:26.09-py3"
         )
@@ -475,7 +478,11 @@ class Agent:
             env_file = os.path.join(folder, "model.env")
             write_env(
                 env_file,
-                {"VLLM_API_KEY": session["api_key"], "HF_TOKEN": self.hf_token},
+                {
+                    "VLLM_API_KEY": session["api_key"],
+                    "HF_TOKEN": self.hf_token,
+                    "TZ": self.tz,
+                },
             )
             args = common + [
                 "--device",
@@ -547,6 +554,7 @@ class Agent:
                 "USER": user,
                 "JUPYTER_TOKEN": session["console_token"],
                 "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+                "TZ": self.tz,
             }
             if session.get("model"):
                 values.update(
