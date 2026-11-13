@@ -203,8 +203,12 @@ msgstr "En JupyterLab, guarda lo que quieras conservar en la carpeta %(folder)s:
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:81
 #, python-format
-msgid "%(folder)s holds the models already downloaded on the machine (read only)."
-msgstr "%(folder)s tiene los modelos ya descargados en la máquina (solo lectura)."
+msgid ""
+"%(folder)s holds the models already downloaded on the machine: you can load "
+"them, not save there."
+msgstr ""
+"%(folder)s tiene los modelos ya descargados en la máquina: puedes cargarlos, "
+"pero no guardar ahí."
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:82
 #, python-format

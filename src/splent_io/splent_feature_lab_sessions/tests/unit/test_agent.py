@@ -115,6 +115,17 @@ def test_the_console_runs_under_its_booking(agent):
     assert "/lab/storage" in script
 
 
+def test_the_read_only_models_do_not_look_like_a_folder_to_save_in(agent):
+    script = agent.lab_script(_session())
+    assert '"$HOME/models-readonly"' in script
+    assert 'rm -f "$HOME/models"' in script
+
+
+def test_the_welcome_notebook_is_in_english(agent):
+    text = str(agent.welcome_notebook(_session()))
+    assert "Your Spark session" in text and "models-readonly/" in text
+
+
 def test_the_welcome_notebook_fits_the_booking(agent):
     model = agent.welcome_notebook(_session())
     code = agent.welcome_notebook(_session(mode="code", model=None))

@@ -12,7 +12,7 @@ containers, labelled ``spark.session=<id>``:
   booking, and the shared model cache /var/lib/spark-models.
 * ``spark-s<id>-lab``: JupyterLab for the owner, as the owner's uid, at
   ``/console/<id>/``. ~/storage is the owner's folder in /almacen/home (it
-  stays), ~/models the shared cache (read only); the rest of the home lives
+  stays), ~/models-readonly the shared cache; the rest of the home lives
   in /var/lib/spark-sessions/<id> and is deleted with the session.
 
 Both listen only on SPARK_SESSIONS_ADDRESS (the WireGuard address the
@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -135,23 +135,24 @@ def last_words(log_text):
 def welcome_notebook(session):
     """A first notebook for the home: where things are and how to call the model."""
     cells = [
-        "# Tu sesión en Spark\n\n"
-        "- **`storage/`** es tu carpeta personal: lo que guardes ahí se queda.\n"
-        "- **`models/`** son los modelos ya descargados en la máquina (solo lectura).\n"
-        "- Todo lo demás se borra cuando termina la reserva.",
+        "# Your Spark session\n\n"
+        "- **`storage/`** is your own folder: what you save there stays.\n"
+        "- **`models-readonly/`** holds the models already downloaded on the"
+        " machine: load them from there, but save your work elsewhere.\n"
+        "- Everything else, this notebook included, is deleted when the booking ends.",
     ]
     code = []
     if session.get("model"):
         cells.append(
-            f"## El modelo: `{session['model']}`\n\n"
-            "Ya están puestas `OPENAI_BASE_URL`, `OPENAI_API_KEY` y `MODEL`."
+            f"## The model: `{session['model']}`\n\n"
+            "`OPENAI_BASE_URL`, `OPENAI_API_KEY` and `MODEL` are already set."
         )
         code.append(
             "import os\nfrom openai import OpenAI\n\n"
             "client = OpenAI()\n"
             "reply = client.chat.completions.create(\n"
             "    model=os.environ['MODEL'],\n"
-            "    messages=[{'role': 'user', 'content': 'Hola, ¿quién eres?'}],\n"
+            "    messages=[{'role': 'user', 'content': 'Hi, who are you?'}],\n"
             ")\nprint(reply.choices[0].message.content)"
         )
     else:
@@ -209,7 +210,10 @@ def lab_script(session):
     lines = [
         "set -e",
         '[ -d /lab/storage ] && ln -sfn /lab/storage "$HOME/storage" || true',
-        'ln -sfn /lab/models "$HOME/models"',
+        # Named so that nobody takes it for a folder to save in (it is read
+        # only); homes of 1.1.0 still have the old link.
+        '[ -L "$HOME/models" ] && rm -f "$HOME/models" || true',
+        'ln -sfn /lab/models "$HOME/models-readonly"',
     ]
     if session.get("model"):
         lines.append(
@@ -378,7 +382,7 @@ class Agent:
                         walk = os.path.dirname(walk)
                     os.chown(path, uid, uid)
             if fresh:
-                notebook = os.path.join(home, "Bienvenida.ipynb")
+                notebook = os.path.join(home, "Welcome.ipynb")
                 with open(notebook, "w", encoding="utf-8") as fh:
                     json.dump(
                         welcome_notebook(session), fh, ensure_ascii=False, indent=1

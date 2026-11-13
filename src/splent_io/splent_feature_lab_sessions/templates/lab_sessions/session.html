@@ -78,7 +78,7 @@ print(reply.choices[0].message.content)</pre>
   <div class="ls-card">
     <h2>{{ _('Your files') }}</h2>
     <p class="mb-1">{{ _('In JupyterLab, keep what you want to keep in the %(folder)s folder: it is your storage and it stays after the booking.', folder='<code>storage</code>'|safe) }}</p>
-    <p class="mb-1">{{ _('%(folder)s holds the models already downloaded on the machine (read only).', folder='<code>models</code>'|safe) }}</p>
+    <p class="mb-1">{{ _('%(folder)s holds the models already downloaded on the machine: you can load them, not save there.', folder='<code>models-readonly</code>'|safe) }}</p>
     <p class="mb-0 text-muted small">{{ _('Everything else is deleted when the booking ends, at %(time)s.', time=pretty(reservation.end, false)) }}</p>
   </div>
 </div>
