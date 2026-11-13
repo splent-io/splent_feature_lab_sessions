@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "splent_feature_lab_sessions"
-version = "0.1.3"
+version = "0.1.4"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "LGPL-3.0-or-later"
@@ -61,7 +61,7 @@ signals  = []
 
 [tool.splent.contract.extensible]
 services  = ["LabSessionService"]
-templates = ["lab_sessions/blocked.html", "lab_sessions/chat.html", "lab_sessions/over.html", "lab_sessions/session.html"]
+templates = ["lab_sessions/blocked.html", "lab_sessions/chat.html", "lab_sessions/none.html", "lab_sessions/over.html", "lab_sessions/session.html"]
 models    = ["LabSession"]
 hooks     = []
 routes    = true
