@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -257,6 +257,25 @@ def snapshot_gib(name, root=MODELS):
     except OSError:
         return 0.0
     return total / 2**30
+
+
+def serve_options(name, root=MODELS):
+    """Extra ``vllm serve`` options a downloaded model needs. Mistral's own
+    releases bring their tokenizer as tekken.json, which vLLM only reads in
+    mistral mode; their image processor fails on start, so those serve
+    text only."""
+    base = os.path.join(root, "hub", "models--" + name.replace("/", "--"), "snapshots")
+    try:
+        snap = next(iter(sorted(os.listdir(base))), None)
+        files = set(os.listdir(os.path.join(base, snap))) if snap else set()
+    except OSError:
+        return []
+    if "tekken.json" not in files:
+        return []
+    options = ["--tokenizer-mode", "mistral"]
+    if "processor_config.json" in files:
+        options += ["--limit-mm-per-prompt", '{"image": 0}']
+    return options
 
 
 def expected_start(name, learned, root=MODELS):
@@ -603,27 +622,31 @@ class Agent:
                     "TZ": self.tz,
                 },
             )
-            args = common + [
-                "--device",
-                "nvidia.com/gpu=all",
-                "--ipc=host",
-                "--env-file",
-                env_file,
-                "-v",
-                f"{MODELS}:/root/.cache/huggingface",
-                "-p",
-                f"{self.address}:{int(session['model_port'])}:8000",
-                self.vllm_image,
-                "vllm",
-                "serve",
-                session["model"],
-                "--served-model-name",
-                session["model"],
-                "--gpu-memory-utilization",
-                str(session["gpu_share"]),
-                "--max-model-len",
-                str(self.max_len),
-            ]
+            args = (
+                common
+                + [
+                    "--device",
+                    "nvidia.com/gpu=all",
+                    "--ipc=host",
+                    "--env-file",
+                    env_file,
+                    "-v",
+                    f"{MODELS}:/root/.cache/huggingface",
+                    "-p",
+                    f"{self.address}:{int(session['model_port'])}:8000",
+                    self.vllm_image,
+                    "vllm",
+                    "serve",
+                    session["model"],
+                    "--served-model-name",
+                    session["model"],
+                    "--gpu-memory-utilization",
+                    str(session["gpu_share"]),
+                    "--max-model-len",
+                    str(self.max_len),
+                ]
+                + serve_options(session["model"])
+            )
         else:
             user = session["user"]
             uid = int(session.get("uid") or NOBODY_UID)

@@ -291,3 +291,37 @@ def test_docker_start_times(agent):
     assert agent.parse_started("2026-11-14T01:48:45.123456789Z\n").hour == 1
     assert agent.parse_started("0001-01-01T00:00:00Z") is None
     assert agent.parse_started("Error: No such object") is None
+
+
+def test_mistral_tokenizers_are_read_in_mistral_mode(agent, tmp_path):
+    for name, files in (
+        (
+            "mistralai/Ministral-3-8B-Instruct-2512",
+            ("tekken.json", "config.json", "processor_config.json"),
+        ),
+        ("mistralai/Mistral-Small", ("tekken.json", "config.json")),
+        ("Qwen/Qwen3-8B", ("tokenizer.json", "config.json")),
+    ):
+        snap = (
+            tmp_path
+            / "hub"
+            / ("models--" + name.replace("/", "--"))
+            / "snapshots"
+            / "a"
+        )
+        snap.mkdir(parents=True)
+        for f in files:
+            (snap / f).write_text("{}")
+    root = str(tmp_path)
+    assert agent.serve_options("mistralai/Ministral-3-8B-Instruct-2512", root) == [
+        "--tokenizer-mode",
+        "mistral",
+        "--limit-mm-per-prompt",
+        '{"image": 0}',
+    ]
+    assert agent.serve_options("mistralai/Mistral-Small", root) == [
+        "--tokenizer-mode",
+        "mistral",
+    ]
+    assert agent.serve_options("Qwen/Qwen3-8B", root) == []
+    assert agent.serve_options("nobody/nothing", root) == []
