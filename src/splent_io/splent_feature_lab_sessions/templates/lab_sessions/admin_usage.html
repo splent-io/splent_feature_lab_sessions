@@ -44,7 +44,7 @@
         <tr data-who="{{ p.who }}" data-sessions="{{ p.sessions }}" data-hours="{{ p.hours }}" data-unused="{{ p.unused }}" data-last="{{ p.last.timestamp() }}">
             <td>{{ p.who }}</td><td class="n">{{ p.sessions }}</td><td class="n">{{ hours(p.hours) }}</td>
             <td class="n">{% if p.unused %}<span class="text-danger fw-semibold">{{ p.unused }}</span>{% else %}0{% endif %}</td>
-            <td class="n">{{ pretty(p.last) }}</td>
+            <td class="n">{{ pretty_day(p.last) }}</td>
         </tr>
         {% endfor %}
         </tbody>

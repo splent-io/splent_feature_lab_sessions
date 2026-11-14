@@ -384,6 +384,7 @@ def admin_usage():
         "lab_sessions/admin_usage.html",
         u=usage(days),
         periods=PERIODS,
+        pretty_day=timeutil.pretty_day,
         hours=lambda h: format_decimal(round(h, 1), format="#,##0.0"),
         week_label=lambda d: "%s %s" % (d.day, _(timeutil.MONTHS[d.month - 1])),
         **_helpers(),
