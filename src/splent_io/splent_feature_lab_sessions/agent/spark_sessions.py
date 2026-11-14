@@ -51,7 +51,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.12.0"
+VERSION = "1.12.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -1217,6 +1217,12 @@ def lab_script(session):
         lines.append(
             "python -c 'import openai' 2>/dev/null || pip install --user -q openai || true"
         )
+    # Python only looks in ~/.local for packages when the folder is there
+    # as the kernel starts: without it, a first `%pip install` is not seen.
+    lines.append(
+        "mkdir -p \"$(python -c 'import site; print(site.getusersitepackages())')\""
+        " || true"
+    )
     lines.append(
         "exec jupyter lab --ip=0.0.0.0 --port=8888 --no-browser"
         f" --ServerApp.base_url=/console/{session['id']}/"

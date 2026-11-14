@@ -132,6 +132,12 @@ def test_the_read_only_models_do_not_look_like_a_folder_to_save_in(agent):
     assert 'rm -f "$HOME/models"' in script
 
 
+def test_a_first_pip_install_is_seen_without_restarting_the_kernel(agent):
+    script = agent.lab_script(_session())
+    made = script.index("site.getusersitepackages()")
+    assert "mkdir -p" in script and made < script.index("exec jupyter lab")
+
+
 def test_the_welcome_notebook_is_in_english(agent):
     text = str(agent.welcome_notebook(_session()))
     assert "Your Spark session" in text and "models-readonly/" in text
