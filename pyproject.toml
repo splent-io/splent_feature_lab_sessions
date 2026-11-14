@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "splent_feature_lab_sessions"
-version = "0.1.16"
+version = "0.1.17"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "LGPL-3.0-or-later"
@@ -46,7 +46,7 @@ archetype = "full"
 [tool.splent.contract.provides]
 routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/chat/file", "/sessions/<int:reservation_id>/chat/read", "/sessions/<int:reservation_id>/chat/search", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/admin/incidents", "/sessions/admin/incidents/reviewed", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
 blueprints = ["lab_sessions_bp"]
-models     = ["CachedModel", "LabIncident", "LabSession", "SavedSession", "SessionResume"]
+models     = ["CachedModel", "LabIncident", "LabSession", "SavedSession", "SessionResume", "StartTime"]
 commands   = []
 hooks      = []
 services   = ["LabSessionService"]
@@ -63,7 +63,7 @@ signals  = []
 [tool.splent.contract.extensible]
 services  = ["LabSessionService"]
 templates = ["lab_sessions/admin_incidents.html", "lab_sessions/blocked.html", "lab_sessions/chat.html", "lab_sessions/list.html", "lab_sessions/over.html", "lab_sessions/session.html"]
-models    = ["CachedModel", "LabIncident", "LabSession", "SavedSession", "SessionResume"]
+models    = ["CachedModel", "LabIncident", "LabSession", "SavedSession", "SessionResume", "StartTime"]
 hooks     = []
 routes    = true
 
