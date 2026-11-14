@@ -465,6 +465,62 @@ def test_the_agents_say_which_models_they_have_downloaded(test_client):
         )
 
 
+def test_a_code_session_lists_the_models_of_its_machine(test_client):
+    from splent_io.splent_feature_lab_sessions.models import CachedModel
+
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    test_client.post(
+        "/sessions/api/node/1",
+        json={
+            "sessions": [],
+            "cached": ["acme/Small-3B", "acme/Next-GGUF:Q4", "acme/big"],
+            "sizes": {"acme/Small-3B": 5.7, "acme/Next-GGUF:Q4": 87.2, "x/y": True},
+        },
+        headers=headers,
+    )
+    test_client.post(
+        "/sessions/api/node/2",
+        json={"sessions": [], "cached": ["other/node-two"]},
+        headers=headers,
+    )
+    with test_client.application.app_context():
+        gib = {r.name: r.gib for r in CachedModel.query.filter_by(node=1)}
+        assert gib == {"acme/Small-3B": 5.7, "acme/Next-GGUF:Q4": 87.2, "acme/big": None}
+    # A later report without sizes keeps the ones known.
+    test_client.post(
+        "/sessions/api/node/1",
+        json={"sessions": [], "cached": ["acme/Small-3B"]},
+        headers=headers,
+    )
+    with test_client.application.app_context():
+        assert CachedModel.query.filter_by(node=1).one().gib == 5.7
+    test_client.post(
+        "/sessions/api/node/1",
+        json={
+            "sessions": [],
+            "cached": ["acme/Small-3B", "acme/Next-GGUF:Q4"],
+            "sizes": {"acme/Next-GGUF:Q4": 87.2},
+        },
+        headers=headers,
+    )
+
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "<code>acme/Small-3B</code>" in html and ">5.7<" in html
+    assert ">87.2<" in html and ">GGUF<" in html
+    assert "other/node-two" not in html  # another machine's
+    logout(test_client)
+    # A model session does not list them.
+    bea = _user(test_client, "bea@us.es")
+    mid = _booking(test_client, bea, nodes="1")
+    login(test_client, "bea@us.es", "test1234")
+    assert "acme/Small-3B" not in test_client.get(f"/sessions/{mid}").get_data(
+        as_text=True
+    )
+
+
 def test_the_agents_say_how_long_each_model_took_to_start(test_client):
     from splent_io.splent_feature_reservations.registry import start_minutes
 

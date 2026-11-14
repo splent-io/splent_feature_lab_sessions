@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-14 19:56+0000\n"
+"POT-Creation-Date: 2026-11-14 20:34+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -120,22 +120,22 @@ msgstr ""
 msgid "Open session"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:147
+#: src/splent_io/splent_feature_lab_sessions/routes.py:151
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:154
+#: src/splent_io/splent_feature_lab_sessions/routes.py:158
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
 "session %(num)s once approved."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:223
+#: src/splent_io/splent_feature_lab_sessions/routes.py:227
 msgid "Nothing to search for."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:253
+#: src/splent_io/splent_feature_lab_sessions/routes.py:257
 msgid "No file."
 msgstr ""
 
@@ -146,7 +146,7 @@ msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_chip.html:10
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:3
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:35
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:44
 msgid "Your session"
 msgstr ""
 
@@ -223,7 +223,8 @@ msgstr ""
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:60
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:175
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:73
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:81
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:105
 msgid "Model"
 msgstr ""
 
@@ -307,7 +308,7 @@ msgid "Chat"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:113
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:45
 #, python-format
 msgid "until %(time)s"
 msgstr ""
@@ -471,7 +472,7 @@ msgid "Status"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:18
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:45
 msgid "JupyterLab with the GPU"
 msgstr ""
 
@@ -544,112 +545,120 @@ msgid "All sessions"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:120
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:174
 msgid "Ready"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:120
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:174
 msgid "Failed"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:120
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:174
 msgid "Starting…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:45
 #, python-format
 msgid "%(gb)s GB"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:39
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:48
 msgid "What is running"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:42
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:45
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:51
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:54
 msgid "The model"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:53
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:62
 #, python-format
 msgid "This session continues session %(num)s: its files are in your home."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:55
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:64
 msgid "Only the first machine of the booking is used."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:58
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:67
 msgid "Open JupyterLab"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:60
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:69
 msgid "Chat with the model"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:69
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:78
+msgid "Models on this machine"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:83
+msgid "Kind"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:101
 msgid "The API"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:70
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:102
 msgid ""
 "OpenAI-compatible. Already set in JupyterLab as OPENAI_BASE_URL, "
 "OPENAI_API_KEY and MODEL."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:71
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:103
 msgid "Base URL"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:72
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:104
 msgid "Key"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:105
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:137
 msgid "Your files"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:107
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:139
 msgid "your storage: it stays"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:108
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:140
 msgid "downloaded models, read only"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:109
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:141
 #, python-format
 msgid "the rest of your home, at %(time)s"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:123
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:177
 msgid "Almost there: the API is opening."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:124
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:178
 msgid "Preparing the GPU…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:125
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:179
 msgid "Loading the model into memory…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:126
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:180
 msgid "Downloading the model…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:130
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:184
 msgid "less than a minute left"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:131
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:185
 #, python-format
 msgid "about %(n)s min left"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:138
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:192
 msgid "Starting the model…"
 msgstr ""
 

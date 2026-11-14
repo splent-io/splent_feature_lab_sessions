@@ -22,6 +22,15 @@
 .ls-badge { font-variant-numeric: tabular-nums; }
 .ls-detail { font-size: .8rem; color: var(--s-text-muted, #5d6b82); margin-top: .2rem; }
 .ls-detail.is-failed { font-family: var(--bs-font-monospace); font-size: .75rem; color: var(--s-danger, #c8323c); word-break: break-all; }
+.ls-models { max-height: 22rem; overflow: auto; border: 1px solid var(--s-border-light, #edf0f5); border-radius: .4rem; }
+.ls-models table { margin: 0; }
+.ls-models thead th { position: sticky; top: 0; z-index: 1; }
+.ls-models th button { border: 0; background: none; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
+.ls-models th button::after { content: "↕"; margin-left: .3rem; opacity: .45; }
+.ls-models th[aria-sort="ascending"] button::after { content: "▲"; opacity: 1; }
+.ls-models th[aria-sort="descending"] button::after { content: "▼"; opacity: 1; }
+.ls-models td.n, .ls-models th.n { text-align: right; white-space: nowrap; }
+.ls-models td code { overflow-wrap: anywhere; }
 .ls-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .ls-files { list-style: none; padding: 0; margin: 0; display: grid; gap: .4rem; }
 .ls-files code { margin-right: .4rem; }
@@ -63,6 +72,29 @@
       <span class="ms-auto">{% include 'lab_sessions/_end_form.html' %}</span>
     </div>
   </div>
+
+  {% if reservation.mode != 'model' and local_models %}
+  <div class="ls-card">
+    <h2>{{ _('Models on this machine') }} <code class="small fw-normal">models-readonly/</code></h2>
+    <div class="ls-models"><table class="table table-sm table-hover align-middle" data-ls-sort>
+      <thead class="table-dark"><tr>
+        <th scope="col" aria-sort="ascending"><button type="button" data-sort="name" data-num="0">{{ _('Model') }}</button></th>
+        <th scope="col" class="n"><button type="button" data-sort="gib" data-num="1">GiB</button></th>
+        <th scope="col"><button type="button" data-sort="kind" data-num="0">{{ _('Kind') }}</button></th>
+      </tr></thead>
+      <tbody>
+      {% for m in local_models %}
+      {% set kind = 'GGUF' if ':' in m.name else ('embedding' if is_embedding(m.name) else '') %}
+      <tr data-name="{{ m.name|lower }}" data-gib="{{ m.gib or 0 }}" data-kind="{{ kind }}">
+        <td><code>{{ m.name }}</code></td>
+        <td class="n">{{ '%.1f'|format(m.gib) if m.gib else '—' }}</td>
+        <td class="text-muted small">{{ kind }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </div>
+  {% endif %}
 
   {% if reservation.mode == 'model' %}
   <div class="ls-card">
@@ -113,6 +145,28 @@ print(reply.choices[0].message.content)</pre>
 {% endblock %}
 
 {% block scripts %}
+<script nonce="{{ csp_nonce() }}">
+document.querySelectorAll('[data-ls-sort]').forEach(function (table) {
+  var body = table.tBodies[0], key = 'name', dir = 1;
+  Array.prototype.forEach.call(body.rows, function (row, i) { row.dataset.i = i; });
+  table.querySelectorAll('th button[data-sort]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var k = button.dataset.sort, num = button.dataset.num === '1';
+      dir = k === key ? -dir : (num ? -1 : 1);
+      key = k;
+      var rows = Array.prototype.slice.call(body.rows);
+      rows.sort(function (a, b) {
+        var x = a.dataset[key], y = b.dataset[key];
+        var c = num ? Number(x) - Number(y) : x.localeCompare(y);
+        return c * dir || a.dataset.i - b.dataset.i;
+      });
+      rows.forEach(function (row) { body.appendChild(row); });
+      table.querySelectorAll('th[aria-sort]').forEach(function (th) { th.removeAttribute('aria-sort'); });
+      button.closest('th').setAttribute('aria-sort', dir > 0 ? 'ascending' : 'descending');
+    });
+  });
+});
+</script>
 <script nonce="{{ csp_nonce() }}">
 (function () {
   var root = document.getElementById('ls');

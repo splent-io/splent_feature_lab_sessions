@@ -51,7 +51,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.11.1"
+VERSION = "1.12.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -968,8 +968,40 @@ def parse_started(text):
     )
 
 
-def welcome_notebook(session):
-    """A first notebook for the home: where things are and how to call the model."""
+def is_embedding(name, root=MODELS):
+    """Whether a downloaded model is an embedding one (brings modules.json)."""
+    repo, quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
+    return bool(snap) and not quant and "modules.json" in files_in(snap)
+
+
+def local_models(root=MODELS):
+    """[(name, GiB, kind)] of the downloaded models, for a code session:
+    kind is "GGUF", "embedding" or "" (one transformers can load)."""
+    out = []
+    for name in cached_models(root):
+        if split_name(name)[1]:
+            kind = "GGUF"
+        else:
+            kind = "embedding" if is_embedding(name, root) else ""
+        out.append((name, round(snapshot_gib(name, root), 1), kind))
+    return out
+
+
+def example_model(models, memory_gb):
+    """The model the welcome notebook loads as an example: the smallest one
+    transformers can load as a chat model that fits the booking."""
+    fits = [
+        (gib, name)
+        for name, gib, kind in models
+        if not kind and "@" not in name and 0 < gib <= max(memory_gb, 4) * 0.8
+    ]
+    return min(fits)[1] if fits else None
+
+
+def welcome_notebook(session, models=()):
+    """A first notebook for the home: where things are and how to call the
+    model, or (a code session) which models are here and how to load one."""
     cells = [
         "# Your Spark session\n\n"
         "- **`storage/`** is your own folder: what you save there stays.\n"
@@ -994,9 +1026,54 @@ def welcome_notebook(session):
             ")\nprint(reply.choices[0].message.content)"
         )
     else:
+        memory = int(session.get("memory_gb") or 0)
+        rows = "".join(
+            f"| `{name}` | {gib:g} | {kind} |\n"
+            for name, gib, kind in sorted(models, key=lambda m: m[0].lower())
+        )
+        text = f"## The GPU\n\nAll of it, with **{memory} GB** of memory booked."
+        if rows:
+            text += (
+                "\n\n## Models on this machine\n\n"
+                "In `models-readonly/`, ready to load without downloading"
+                " (GGUF ones are for llama.cpp).\n\n"
+                "| Model | GiB | |\n|---|---:|---|\n" + rows
+            )
+        text += (
+            "\n\nAny other model downloads into `~/.cache`, which is not kept"
+            " when the booking ends."
+        )
+        cells.append(text)
         code.append(
             "import torch\nprint(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
         )
+        example = example_model(models, memory)
+        if example:
+            repo, _quant, revision = split_name(example)
+            code.append("%pip install -q transformers accelerate")
+            code.append(
+                "import os\n"
+                "from huggingface_hub import snapshot_download\n"
+                "from transformers import AutoModelForCausalLM, AutoTokenizer\n\n"
+                f"name = {repo!r}\n"
+                "path = snapshot_download(\n"
+                "    name,\n"
+                "    cache_dir=os.path.expanduser('~/models-readonly'),\n"
+                "    local_files_only=True,\n"
+                ")\n"
+                "tokenizer = AutoTokenizer.from_pretrained(path)\n"
+                "model = AutoModelForCausalLM.from_pretrained(\n"
+                "    path, dtype='auto', device_map='cuda'\n"
+                ")\n\n"
+                "messages = [{'role': 'user', 'content': 'Hi, who are you?'}]\n"
+                "inputs = tokenizer.apply_chat_template(\n"
+                "    messages, add_generation_prompt=True, return_tensors='pt',"
+                " return_dict=True\n"
+                ").to('cuda')\n"
+                "output = model.generate(**inputs, max_new_tokens=100)\n"
+                "print(tokenizer.decode(output[0][inputs['input_ids'].shape[1]:],"
+                " skip_special_tokens=True))"
+            )
     nb_cells = [{"cell_type": "markdown", "metadata": {}, "source": c} for c in cells]
     nb_cells += [
         {
@@ -1339,7 +1416,7 @@ class Agent:
             payload["start_times"] = dict(self.timings)
             payload["first_starts"] = {m: v[0] for m, v in self.firsts.items()}
             sizes = {m: v[1] for m, v in self.firsts.items() if v[1] > 0}
-            for model in self.timings:
+            for model in set(self.timings) | set(payload["cached"]):
                 gib = sizes.get(model) or snapshot_gib(model)
                 if gib > 0:
                     sizes[model] = round(gib, 1)
@@ -1476,7 +1553,12 @@ class Agent:
                 notebook = os.path.join(home, "Welcome.ipynb")
                 with open(notebook, "w", encoding="utf-8") as fh:
                     json.dump(
-                        welcome_notebook(session), fh, ensure_ascii=False, indent=1
+                        welcome_notebook(
+                            session, () if session.get("model") else local_models()
+                        ),
+                        fh,
+                        ensure_ascii=False,
+                        indent=1,
                     )
                 os.chown(notebook, uid, uid)
             env_file = os.path.join(folder, "lab.env")

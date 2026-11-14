@@ -57,6 +57,8 @@ class CachedModel(db.Model):
     node = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(200), primary_key=True)
     seen_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    #: The GiB of its weights, as the agent measured them (None until it says).
+    gib = db.Column(db.Float, nullable=True)
 
     def __repr__(self):
         return f"CachedModel<{self.node} {self.name}>"

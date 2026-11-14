@@ -55,24 +55,49 @@ HF_NAME = re.compile(
 )
 
 
-def record_cache(node: int, names) -> None:
+def _gib_by_name(sizes) -> dict[str, float]:
+    """The valid entries of an agent's ``{model: GiB}``."""
+    gib = {}
+    if isinstance(sizes, dict):
+        for name, value in list(sizes.items())[:1000]:
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if 0 < value < 2000:
+                    gib[name] = float(value)
+    return gib
+
+
+def record_cache(node: int, names, sizes=None) -> None:
     """Keep what the agent of ``node`` lists as downloaded, replacing what it
-    said before. Anything that does not look like a Hugging Face id is
-    dropped."""
+    said before, with the GiB of each when it says (``sizes``). Anything that
+    does not look like a Hugging Face id is dropped."""
     if not isinstance(names, list):
         return
     keep = {str(n) for n in names[:500] if isinstance(n, str) and HF_NAME.match(n)}
+    gib = _gib_by_name(sizes)
     had = {row.name: row for row in CachedModel.query.filter_by(node=node)}
     for name, row in had.items():
         if name not in keep:
             db.session.delete(row)
     now = utcnow()
     for name in keep:
-        if name in had:
-            had[name].seen_at = now
-        else:
-            db.session.add(CachedModel(node=node, name=name, seen_at=now))
+        row = had.get(name)
+        if row is None:
+            row = CachedModel(node=node, name=name)
+            db.session.add(row)
+        row.seen_at = now
+        row.gib = gib.get(name, row.gib)
     db.session.commit()
+
+
+def models_on(node: int) -> list[CachedModel]:
+    """The models downloaded on ``node``, by name: what a code session can
+    load from models-readonly."""
+    try:
+        rows = CachedModel.query.filter_by(node=node).all()
+    except Exception:  # the column is not there yet (before the migration)
+        db.session.rollback()
+        return []
+    return sorted(rows, key=lambda row: row.name.lower())
 
 
 def cached_by_node(lower: bool = True) -> dict[str, list[int]]:
@@ -111,12 +136,7 @@ def record_start_times(node: int, times, firsts=None, sizes=None) -> None:
     them) and the GiB of its weights (``sizes``)."""
     if not isinstance(times, dict):
         return
-    gib = {}
-    if isinstance(sizes, dict):
-        for name, value in list(sizes.items())[:1000]:
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                if 0 < value < 2000:
-                    gib[name] = float(value)
+    gib = _gib_by_name(sizes)
     keep = {(n, False): s for n, s in _seconds_by_name(times).items()}
     had = {(r.name, r.first): r for r in StartTime.query.filter_by(node=node)}
     if firsts is None:  # an older agent: what it said of first starts stays

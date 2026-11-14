@@ -28,6 +28,7 @@ from splent_io.splent_feature_lab_sessions.services import (
     api_key,
     incidents,
     is_embedding,
+    models_on,
     record_cache,
     record_start_times,
     record_incidents,
@@ -118,6 +119,9 @@ def session(reservation_id):
                 else None,
                 base_url=request.host_url.rstrip("/") + "/v1",
                 resumed=resumed_from(reservation.id),
+                local_models=models_on(reservation.node_list[0])
+                if reservation.mode != "model" and reservation.node_list
+                else [],
                 **_helpers(),
             )
         )
@@ -340,7 +344,7 @@ def agent(node):
             db.session.rollback()
             current_app.logger.exception("could not tell the owners on %s", node)
         if isinstance(payload, dict) and "cached" in payload:
-            record_cache(node, payload.get("cached"))
+            record_cache(node, payload.get("cached"), payload.get("sizes"))
         if isinstance(payload, dict) and "start_times" in payload:
             record_start_times(
                 node,

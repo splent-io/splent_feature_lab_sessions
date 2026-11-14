@@ -144,6 +144,37 @@ def test_the_welcome_notebook_fits_the_booking(agent):
     assert "torch" in str(code)
 
 
+def test_a_code_session_is_told_which_models_are_here_and_how_to_load_one(agent):
+    models = [
+        ("acme/big", 60.0, ""),
+        ("acme/small", 5.7, ""),
+        ("acme/tiny-embed", 1.1, "embedding"),
+        ("acme/Next-GGUF:Q4", 2.0, "GGUF"),
+        ("acme/small@v2", 3.0, ""),
+    ]
+    nb = agent.welcome_notebook(_session(mode="code", model=None, memory_gb=16), models)
+    text = "".join(c["source"] for c in nb["cells"] if c["cell_type"] == "markdown")
+    code = [c["source"] for c in nb["cells"] if c["cell_type"] == "code"]
+    assert "**16 GB**" in text
+    assert "| `acme/big` | 60 |" in text and "| `acme/Next-GGUF:Q4` | 2 | GGUF |" in text
+    assert "~/.cache" in text  # what is downloaded is not kept
+    assert code[1] == "%pip install -q transformers accelerate"
+    # The smallest chat model that fits: not the embedding, GGUF or branch.
+    assert "name = 'acme/small'" in code[2] and "local_files_only=True" in code[2]
+    # Nothing that fits: no example, still the list.
+    none = agent.welcome_notebook(_session(mode="code", model=None, memory_gb=4), models[:1])
+    assert len([c for c in none["cells"] if c["cell_type"] == "code"]) == 1
+    assert "acme/big" in str(none)
+
+
+def test_local_models_name_their_kind_and_size(agent, tmp_path):
+    _snapshot(tmp_path, "acme/chat", ["model.safetensors"])
+    _snapshot(tmp_path, "acme/embed", ["model.safetensors", "modules.json"])
+    root = str(tmp_path)
+    found = {name: (gib, kind) for name, gib, kind in agent.local_models(root)}
+    assert found == {"acme/chat": (0.0, ""), "acme/embed": (0.0, "embedding")}
+
+
 def test_the_hub_warning_is_not_worth_showing(agent):
     log = (
         "Downloading model.safetensors\n"
@@ -862,7 +893,7 @@ def test_problems_go_with_the_report_and_are_forgotten_once_heard(
     agent, monkeypatch, tmp_path
 ):
     bot = _bot(agent, monkeypatch, tmp_path)
-    monkeypatch.setattr(agent, "cached_models", lambda *a: [])
+    monkeypatch.setattr(agent, "cached_models", lambda *a: ["acme/here"])
     for n in range(agent.MAX_PROBLEMS + 10):
         bot.problem("agent", f"boom {n}")
     assert len(bot.problems) == agent.MAX_PROBLEMS
@@ -890,10 +921,16 @@ def test_problems_go_with_the_report_and_are_forgotten_once_heard(
     bot.talk([])
     assert len(sent[0]["problems"]) == agent.PROBLEMS_PER_REPORT
     # The start times go with the list of downloads, for the booking form.
-    assert sent[0]["cached"] == [] and sent[0]["start_times"] == {"Qwen/Qwen3-8B": 54.0}
+    assert sent[0]["cached"] == ["acme/here"]
+    assert sent[0]["start_times"] == {"Qwen/Qwen3-8B": 54.0}
     # And the first starts (downloading), with the size of each model.
     assert sent[0]["first_starts"] == {"acme/new": 610.0}
-    assert sent[0]["sizes"] == {"acme/new": 15.0, "Qwen/Qwen3-8B": 15.3}
+    # Every download has its size, started or not.
+    assert sent[0]["sizes"] == {
+        "acme/new": 15.0,
+        "Qwen/Qwen3-8B": 15.3,
+        "acme/here": 15.3,
+    }
     assert len(bot.problems) == agent.MAX_PROBLEMS - agent.PROBLEMS_PER_REPORT
 
     def down(req, timeout):
