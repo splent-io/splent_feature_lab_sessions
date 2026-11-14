@@ -3,7 +3,7 @@
 {% block title %}{{ _('Incidents') }}{% endblock %}
 
 {% block content %}
-<style>
+<style nonce="{{ csp_nonce() }}">
 .li-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: 1rem; }
 .li-head h1 { margin: 0; }
 .li-table th button { border: 0; background: none; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
@@ -76,7 +76,7 @@
 <p class="text-muted">{{ _('None.') }}</p>
 {% endif %}
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (function () {
     const table = document.getElementById('li-table');
     if (!table) return;
