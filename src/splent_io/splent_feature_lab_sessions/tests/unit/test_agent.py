@@ -1122,9 +1122,15 @@ def test_the_guard_creates_network_chain_and_jump(agent, monkeypatch):
     assert "com.docker.network.bridge.name=br-sparklabs" in create
     appended = [a for a in calls["iptables"] if a[0] == "-A"]
     assert len(appended) == len(agent.lab_rules("10.200.0.11"))
-    assert ("-I", "DOCKER-USER", "1", "-i", "br-sparklabs", "-j", "SPARK-LABS") in calls[
-        "iptables"
-    ]
+    assert (
+        "-I",
+        "DOCKER-USER",
+        "1",
+        "-i",
+        "br-sparklabs",
+        "-j",
+        "SPARK-LABS",
+    ) in calls["iptables"]
 
 
 def test_the_guard_leaves_rules_in_place_alone(agent, monkeypatch):

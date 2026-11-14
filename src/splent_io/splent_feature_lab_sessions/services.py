@@ -277,8 +277,6 @@ def continue_window(old, now):
     least)."""
     from datetime import timedelta
 
-    from splent_io.splent_feature_reservations import timeutil
-
     start = now.replace(second=0, microsecond=0)
     lasted = max((old.end - old.start).total_seconds(), 1)
     minutes = max(30, -(-int(lasted) // 60))
