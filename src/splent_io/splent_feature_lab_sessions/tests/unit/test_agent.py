@@ -286,6 +286,45 @@ def test_a_start_is_expected_to_take_what_it_took_last_time(agent, tmp_path):
     )
     assert agent.expected_start("acme/m", {"acme/m": 170}, str(tmp_path)) == 170
     assert agent.expected_start("acme/none", {}, str(tmp_path)) == agent.GUESS_BASE
+    # Not started here yet: what the portal expects, download and all.
+    assert agent.expected_start("acme/none", {}, str(tmp_path), told=600) == 600
+    assert (
+        agent.expected_start("acme/m", {"acme/m": 170}, str(tmp_path), told=600) == 170
+    )
+    assert (
+        agent.expected_start("acme/none", {}, str(tmp_path), told=True)
+        == agent.GUESS_BASE
+    )
+
+
+def test_a_first_start_is_kept_apart_with_the_size_downloaded(
+    agent, monkeypatch, tmp_path
+):
+    from datetime import datetime, timedelta, timezone
+
+    bot = _bot(agent, monkeypatch, tmp_path)
+    on_disk = {"acme/old": 9.0}
+    monkeypatch.setattr(agent, "snapshot_gib", lambda name, *a: on_disk.get(name, 0.0))
+    began = datetime.now(timezone.utc) - timedelta(seconds=300)
+    for name, model in (("spark-s1-model", "acme/new"), ("spark-s2-model", "acme/old")):
+        bot.started_at[name] = began
+        bot.progress(name, model, "", told=900)
+    # acme/new was not on the disk when it began: this start downloads it.
+    assert bot.downloading == {"spark-s1-model"}
+    on_disk["acme/new"] = 15.04
+    bot.learn("spark-s1-model", "acme/new")
+    bot.learn("spark-s2-model", "acme/old")
+    assert bot.firsts == {"acme/new": [300, 15.0]}
+    assert bot.timings == {"acme/old": 300}
+    kept = json.loads((tmp_path / "first-start-times.json").read_text())
+    assert kept == {"acme/new": [300, 15.0]}
+    again = agent.Agent(
+        {
+            "SPARK_SESSIONS_ADDRESS": "10.0.0.1",
+            "SPARK_SESSIONS_URL": "http://p/sessions/api/node/1",
+        }
+    )
+    assert again.firsts == {"acme/new": [300.0, 15.0]}
 
 
 def test_docker_start_times(agent):
@@ -836,10 +875,15 @@ def test_problems_go_with_the_report_and_are_forgotten_once_heard(
 
     monkeypatch.setattr(agent.urllib.request, "urlopen", post)
     bot.timings = {"Qwen/Qwen3-8B": 54.0}
+    bot.firsts = {"acme/new": [610.0, 15.0]}
+    monkeypatch.setattr(agent, "snapshot_gib", lambda name, *a: 15.26)
     bot.talk([])
     assert len(sent[0]["problems"]) == agent.PROBLEMS_PER_REPORT
     # The start times go with the list of downloads, for the booking form.
     assert sent[0]["cached"] == [] and sent[0]["start_times"] == {"Qwen/Qwen3-8B": 54.0}
+    # And the first starts (downloading), with the size of each model.
+    assert sent[0]["first_starts"] == {"acme/new": 610.0}
+    assert sent[0]["sizes"] == {"acme/new": 15.0, "Qwen/Qwen3-8B": 15.3}
     assert len(bot.problems) == agent.MAX_PROBLEMS - agent.PROBLEMS_PER_REPORT
 
     def down(req, timeout):

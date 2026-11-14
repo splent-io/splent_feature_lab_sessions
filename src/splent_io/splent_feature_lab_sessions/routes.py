@@ -336,7 +336,12 @@ def agent(node):
         if isinstance(payload, dict) and "cached" in payload:
             record_cache(node, payload.get("cached"))
         if isinstance(payload, dict) and "start_times" in payload:
-            record_start_times(node, payload.get("start_times"))
+            record_start_times(
+                node,
+                payload.get("start_times"),
+                payload.get("first_starts"),
+                payload.get("sizes"),
+            )
         if isinstance(payload, dict) and payload.get("saved"):
             sessions.record_saved(node, payload.get("saved"))
         if isinstance(payload, dict) and payload.get("problems"):

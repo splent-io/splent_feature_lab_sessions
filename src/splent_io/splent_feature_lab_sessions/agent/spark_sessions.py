@@ -50,7 +50,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.8.1"
+VERSION = "1.9.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -743,12 +743,26 @@ GUESS_BASE = 90
 GUESS_PER_GIB = 1.5
 
 
-def expected_start(name, learned, root=MODELS):
+def keep(path, data):
+    """Write ``data`` as JSON to ``path`` in one go (logged if it cannot)."""
+    try:
+        tmp = path + ".new"
+        with open(tmp, "w") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"spark-sessions: could not keep {path} ({e})")
+
+
+def expected_start(name, learned, root=MODELS, told=None):
     """Seconds a model's start should take: as long as it took last time
-    here, or a guess from the size of its weights (GUESS_PER_GIB s per GiB
-    plus GUESS_BASE for the rest)."""
+    here, else what the portal expects (it knows the size of models not yet
+    downloaded and how long downloads take), else a guess from the size of
+    its weights (GUESS_PER_GIB s per GiB plus GUESS_BASE for the rest)."""
     if learned.get(name):
         return float(learned[name])
+    if isinstance(told, (int, float)) and not isinstance(told, bool) and told > 0:
+        return float(told)
     return GUESS_BASE + GUESS_PER_GIB * snapshot_gib(name, root)
 
 
@@ -1050,6 +1064,15 @@ class Agent:
                 self.timings = {str(k): float(v) for k, v in json.load(fh).items()}
         except (OSError, ValueError, AttributeError):
             self.timings = {}
+        #: Starts that had to download the model first: seconds and GiB.
+        self.firsts_file = os.path.join(ROOT, "first-start-times.json")
+        try:
+            with open(self.firsts_file) as fh:
+                self.firsts = {
+                    str(k): [float(v[0]), float(v[1])] for k, v in json.load(fh).items()
+                }
+        except (OSError, ValueError, AttributeError, TypeError, IndexError, KeyError):
+            self.firsts = {}
         #: Models whose weights fastsafetensors could not read: they load
         #: the usual way from then on.
         #: The model being rewritten in pieces (a thread), when to look for
@@ -1100,6 +1123,13 @@ class Agent:
         if time.monotonic() >= self.next_cache:
             payload["cached"] = cached_models()
             payload["start_times"] = dict(self.timings)
+            payload["first_starts"] = {m: v[0] for m, v in self.firsts.items()}
+            sizes = {m: v[1] for m, v in self.firsts.items() if v[1] > 0}
+            for model in self.timings:
+                gib = sizes.get(model) or snapshot_gib(model)
+                if gib > 0:
+                    sizes[model] = round(gib, 1)
+            payload["sizes"] = sizes
             self.next_cache = time.monotonic() + 60
         body = json.dumps(payload).encode()
         req = urllib.request.Request(
@@ -1436,7 +1466,11 @@ class Agent:
                 if model:
                     text = docker("logs", "--tail", "300", name)[1]
                     out["detail"] = last_words("\n".join(text.splitlines()[-5:]))
-                    out.update(self.progress(name, session["model"], text))
+                    out.update(
+                        self.progress(
+                            name, session["model"], text, session.get("expected_start")
+                        )
+                    )
         return out
 
     def elapsed(self, name):
@@ -1449,12 +1483,15 @@ class Agent:
             return None
         return max((datetime.now(timezone.utc) - started).total_seconds(), 0.0)
 
-    def progress(self, name, model, text):
+    def progress(self, name, model, text, told=None):
         """The progress bar of a model starting: per cent and seconds left."""
         elapsed = self.elapsed(name)
         if elapsed is None:
             return {}
-        expected = expected_start(model, self.timings)
+        if name not in self.shown and snapshot_gib(model) == 0:
+            # Not on the disk when it began: this start downloads it.
+            self.downloading.add(name)
+        expected = expected_start(model, self.timings, told=told)
         done, step = startup_progress(text, elapsed, expected)
         if step == "download":
             self.downloading.add(name)
@@ -1480,23 +1517,23 @@ class Agent:
         self.shown.pop(name, None)
 
     def learn(self, name, model):
-        """Once a model is up, keep how long its start took (not when it had
-        to be downloaded first): the next start's bar goes by it."""
+        """Once a model is up, keep how long its start took: the next start's
+        bar goes by it. A start that downloaded the model first is kept
+        apart, with the size downloaded: what a first start takes."""
         if name not in self.shown:
             return
         self.shown.pop(name, None)
         elapsed = self.elapsed(name)
-        if name in self.downloading or elapsed is None or elapsed < 5:
-            self.downloading.discard(name)
+        downloaded = name in self.downloading
+        self.downloading.discard(name)
+        if elapsed is None or elapsed < 5:
             return
-        self.timings[model] = round(elapsed)
-        try:
-            tmp = self.timings_file + ".new"
-            with open(tmp, "w") as fh:
-                json.dump(self.timings, fh)
-            os.replace(tmp, self.timings_file)
-        except OSError as e:
-            log(f"spark-sessions: could not keep the start times ({e})")
+        if downloaded:
+            self.firsts[model] = [round(elapsed), round(snapshot_gib(model), 1)]
+            keep(self.firsts_file, self.firsts)
+        else:
+            self.timings[model] = round(elapsed)
+            keep(self.timings_file, self.timings)
 
     # the loop
 

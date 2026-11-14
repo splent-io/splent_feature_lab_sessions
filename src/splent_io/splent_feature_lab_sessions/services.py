@@ -89,43 +89,149 @@ def cached_by_node(lower: bool = True) -> dict[str, list[int]]:
     return out
 
 
-def record_start_times(node: int, times) -> None:
-    """Keep how long each model took to start on ``node`` the last time, as
-    its agent says, replacing what it said before."""
-    if not isinstance(times, dict):
-        return
+def _seconds_by_name(times) -> dict[str, int]:
+    """The valid entries of an agent's ``{model: seconds}``."""
     keep = {}
+    if not isinstance(times, dict):
+        return keep
     for name, seconds in list(times.items())[:500]:
         if not (isinstance(name, str) and HF_NAME.match(name)):
             continue
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
             continue
-        if 0 < seconds < 6 * 3600:
+        if 0 < seconds < 12 * 3600:
             keep[name] = int(round(seconds))
-    had = {row.name: row for row in StartTime.query.filter_by(node=node)}
-    for name, row in had.items():
-        if name not in keep:
+    return keep
+
+
+def record_start_times(node: int, times, firsts=None, sizes=None) -> None:
+    """Keep how long each model took to start on ``node`` the last time, as
+    its agent says, replacing what it said before: from the disk
+    (``times``), downloading it first (``firsts``, when the agent sends
+    them) and the GiB of its weights (``sizes``)."""
+    if not isinstance(times, dict):
+        return
+    gib = {}
+    if isinstance(sizes, dict):
+        for name, value in list(sizes.items())[:1000]:
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if 0 < value < 2000:
+                    gib[name] = float(value)
+    keep = {(n, False): s for n, s in _seconds_by_name(times).items()}
+    had = {(r.name, r.first): r for r in StartTime.query.filter_by(node=node)}
+    if firsts is None:  # an older agent: what it said of first starts stays
+        keep.update({k: r.seconds for k, r in had.items() if k[1]})
+    else:
+        keep.update({(n, True): s for n, s in _seconds_by_name(firsts).items()})
+    for key, row in had.items():
+        if key not in keep:
             db.session.delete(row)
-    for name, seconds in keep.items():
-        if name in had:
-            had[name].seconds = seconds
-        else:
-            db.session.add(StartTime(node=node, name=name, seconds=seconds))
+    for key, seconds in keep.items():
+        row = had.get(key)
+        if row is None:
+            row = StartTime(node=node, name=key[0], first=key[1])
+            db.session.add(row)
+        row.seconds = seconds
+        row.gib = gib.get(key[0], row.gib)
     db.session.commit()
+
+
+def _start_rows():
+    try:
+        return StartTime.query.all()
+    except Exception:  # the table is not there yet (before the migration)
+        db.session.rollback()
+        return []
+
+
+def _mean(values):
+    return sum(values) / len(values)
 
 
 def start_times() -> dict[str, int]:
     """For reservations: each model (lowercase) and the seconds it takes to
-    start, the mean of the machines that have started it."""
-    try:
-        rows = StartTime.query.all()
-    except Exception:  # the table is not there yet (before the migration)
-        db.session.rollback()
-        return {}
+    start from the disk, the mean of the machines that have started it."""
     seen = {}
-    for row in rows:
-        seen.setdefault(row.name.lower(), []).append(row.seconds)
-    return {name: round(sum(s) / len(s)) for name, s in seen.items()}
+    for row in _start_rows():
+        if not row.first:
+            seen.setdefault(row.name.lower(), []).append(row.seconds)
+    return {name: round(_mean(s)) for name, s in seen.items()}
+
+
+#: Until the machines have started a few models: the seconds of a start from
+#: the disk are LOAD_BASE plus LOAD_PER_GIB per GiB of weights (the order of
+#: what was measured in November 2026), and a download DOWNLOAD_PER_GIB per
+#: GiB (≈ 100 MB/s from the Sparks to Hugging Face, measured 14/11/2026).
+LOAD_BASE = 120.0
+LOAD_PER_GIB = 4.0
+DOWNLOAD_PER_GIB = 11.0
+
+
+def _load_line(points):
+    """(base, per GiB) of the starts from the disk, by least squares over
+    ``[(gib, seconds)]``, kept within sense; the defaults with fewer than
+    three sizes to go by."""
+    if len({g for g, _ in points}) < 3:
+        return LOAD_BASE, LOAD_PER_GIB
+    mg = _mean([g for g, _ in points])
+    ms = _mean([s for _, s in points])
+    var = sum((g - mg) ** 2 for g, _ in points)
+    slope = sum((g - mg) * (s - ms) for g, s in points) / var
+    slope = min(max(slope, 0.5), 30.0)
+    base = min(max(ms - slope * mg, 20.0), 900.0)
+    return base, slope
+
+
+def _weights_gib(name: str, gb) -> float:
+    """The GiB of the weights from the RAM a booking takes (the inverse of
+    model_memory's rule: GGUF, ``org/repo:QUANT``, weights + 10 GB; vLLM,
+    weights × 1.1 + 10 GB)."""
+    if not isinstance(gb, (int, float)) or gb <= 10:
+        return 0.0
+    weights_gb = gb - 10 if ":" in name else (gb - 10) / 1.1
+    return weights_gb * 1e9 / 2**30
+
+
+def start_estimates(models) -> dict[str, tuple[int, bool]]:
+    """For reservations: for each ``(name, gb, cached)``, the seconds its
+    start will take and whether that was measured. Measured: the mean of
+    the machines' last start of that model, from the disk when it is
+    downloaded or downloading it when it is not. Otherwise worked out from
+    the size of its weights: the line through the starts measured, plus the
+    download at the speed the first starts measured."""
+    load, first, size = {}, {}, {}
+    for row in _start_rows():
+        key = row.name.lower()
+        (first if row.first else load).setdefault(key, []).append(row.seconds)
+        if row.gib:
+            size[key] = row.gib
+    load = {k: _mean(v) for k, v in load.items()}
+    first = {k: _mean(v) for k, v in first.items()}
+    base, per_gib = _load_line([(size[k], s) for k, s in load.items() if k in size])
+    rates = sorted(
+        (s - min(load.get(k, base + per_gib * size[k]), s)) / size[k]
+        for k, s in first.items()
+        if size.get(k, 0) >= 1
+    )
+    download = rates[len(rates) // 2] if rates else DOWNLOAD_PER_GIB
+    download = min(max(download, 1.0), 300.0)
+    out = {}
+    for name, gb, cached in models:
+        key = str(name).lower()
+        if cached and key in load:
+            out[key] = (round(load[key]), True)
+            continue
+        if not cached and key in first:
+            out[key] = (round(first[key]), True)
+            continue
+        gib = size.get(key) or _weights_gib(key, gb)
+        if not gib:
+            continue
+        seconds = load.get(key, base + per_gib * gib)
+        if not cached:
+            seconds += download * gib
+        out[key] = (round(seconds), False)
+    return out
 
 
 def cached_names() -> dict[str, list[int]]:
@@ -332,6 +438,14 @@ class LabSessionService(BaseService):
             )
             or []
         }
+        here = {n for n, nodes in cached_by_node().items() if node in nodes}
+        expected = start_estimates(
+            [
+                (r.model, r.memory_gb, r.model.lower() in here)
+                for r in on
+                if r.mode == MODE_MODEL and r.model
+            ]
+        )
         for r in on:
             username, uid = _storage_account(r.user)
             model = r.mode == MODE_MODEL
@@ -346,6 +460,9 @@ class LabSessionService(BaseService):
                     "user": username or _username(r.user),
                     "uid": uid,
                     "model_port": model_port if model else None,
+                    "expected_start": expected.get((r.model or "").lower(), (None,))[0]
+                    if model
+                    else None,
                     "console_port": console_port,
                     "api_key": api_key(r.id) if model else None,
                     "console_token": console_token(r.id),

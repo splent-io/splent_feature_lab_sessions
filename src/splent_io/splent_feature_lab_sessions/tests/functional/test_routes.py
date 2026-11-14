@@ -507,6 +507,93 @@ def test_the_agents_say_how_long_each_model_took_to_start(test_client):
         assert start_minutes() == {"qwen/qwen3-8b": 3, "acme/next-gguf:q4": 2}
 
 
+def test_first_starts_and_sizes_give_every_model_an_expected_start(test_client):
+    from splent_io.splent_feature_lab_sessions import services
+    from splent_io.splent_feature_reservations.registry import start_estimate
+
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    def report(node, **extra):
+        return test_client.post(
+            f"/sessions/api/node/{node}",
+            json={"sessions": [], "cached": [], **extra},
+            headers=headers,
+        )
+
+    # Three models from the disk (100 s + 10 s per GiB) and one first start
+    # that downloaded 20 GiB in 700 s: 300 s of loading, 20 s per GiB.
+    report(
+        1,
+        start_times={"acme/a": 150, "acme/b": 200, "acme/c": 300},
+        first_starts={"acme/d": 700, "acme/bad": "x"},
+        sizes={"acme/a": 5, "acme/b": 10, "acme/c": 20, "acme/d": 20, "acme/e": True},
+    )
+    with test_client.application.app_context():
+        est = services.start_estimates(
+            [
+                ("acme/a", 20, True),  # measured from the disk
+                ("acme/d", 40, False),  # measured downloading
+                ("acme/a", 20, False),  # measured from the disk, not there now
+                ("acme/new", 54, False),  # never seen: from the RAM it takes
+                ("acme/new-gguf:Q4", 30, True),
+                ("acme/tiny", 8, False),  # no size to go by
+            ]
+        )
+        assert est["acme/a"] == (round(150 + 20 * 5), False)
+        assert est["acme/d"] == (700, True)
+        weights = (54 - 10) / 1.1 * 1e9 / 2**30
+        assert est["acme/new"] == (round(100 + 10 * weights + 20 * weights), False)
+        gguf = 20 * 1e9 / 2**30
+        assert est["acme/new-gguf:q4"] == (round(100 + 10 * gguf), False)
+        assert "acme/tiny" not in est
+        assert services.start_estimates([("acme/a", 20, True)]) == {
+            "acme/a": (150, True)
+        }
+        assert start_estimate("acme/d", 40, False) == {
+            "minutes": 12,
+            "measured": True,
+            "download": True,
+        }
+    # An older agent (no first starts) leaves those it never sent.
+    report(1, start_times={"acme/a": 160})
+    with test_client.application.app_context():
+        assert services.start_estimates([("acme/d", 40, False)]) == {
+            "acme/d": (700, True)
+        }
+
+
+def test_with_nothing_measured_the_defaults_say_something(test_client):
+    from splent_io.splent_feature_lab_sessions import services
+
+    with test_client.application.app_context():
+        gib = 50 * 1e9 / 2**30
+        assert services.start_estimates([("acme/m", 65, False)]) == {
+            "acme/m": (
+                round(
+                    services.LOAD_BASE
+                    + (services.LOAD_PER_GIB + services.DOWNLOAD_PER_GIB) * gib
+                ),
+                False,
+            )
+        }
+
+
+def test_the_agent_is_told_what_a_start_should_take(test_client):
+    ana = _user(test_client, "ana@us.es")
+    _booking(test_client, ana, gb=32)
+    [session] = _agent(test_client, 1).get_json()["sessions"]
+    weights = (32 - 10) / 1.1 * 1e9 / 2**30
+    from splent_io.splent_feature_lab_sessions import services
+
+    assert session["expected_start"] == round(
+        services.LOAD_BASE
+        + (services.LOAD_PER_GIB + services.DOWNLOAD_PER_GIB) * weights
+    )
+    _booking(test_client, ana, mode="code", nodes="2")
+    [code] = _agent(test_client, 2).get_json()["sessions"]
+    assert code["expected_start"] is None
+
+
 def _kept(client, node, ids):
     return client.post(
         f"/sessions/api/node/{node}",

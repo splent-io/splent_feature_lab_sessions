@@ -57,17 +57,21 @@ class CachedModel(db.Model):
 
 
 class StartTime(db.Model):
-    """How long a model took to start on a machine the last time (not
-    counting a download), as its agent keeps it: the booking form shows it."""
+    """How long a model took to start on a machine the last time, as its
+    agent keeps it: from the disk, or (``first``) downloading it first. With
+    the size of its weights, what any other model would take is worked out.
+    The booking form shows it."""
 
     __tablename__ = "lab_start_time"
 
     node = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(200), primary_key=True)
+    first = db.Column(db.Boolean, primary_key=True, default=False)
     seconds = db.Column(db.Integer, nullable=False)
+    gib = db.Column(db.Float, nullable=True)
 
     def __repr__(self):
-        return f"StartTime<{self.node} {self.name} {self.seconds}>"
+        return f"StartTime<{self.node} {self.name} {'first ' if self.first else ''}{self.seconds}>"
 
 
 class SavedSession(db.Model):

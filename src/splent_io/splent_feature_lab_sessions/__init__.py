@@ -37,6 +37,11 @@ def init_feature(app):
         from splent_io.splent_feature_lab_sessions.services import start_times
 
         registry.register_start_times(start_times)
+    if hasattr(registry, "register_start_estimator"):
+        # And what a model not started yet (or not downloaded) will take.
+        from splent_io.splent_feature_lab_sessions.services import start_estimates
+
+        registry.register_start_estimator(start_estimates)
     from splent_io.splent_feature_lab_sessions.hooks import navbar_chip
 
     register_template_hook("layout.navbar.items", navbar_chip, order=90)
