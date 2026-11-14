@@ -14,7 +14,7 @@ containers, labelled ``spark.session=<id>``:
   llama-server for GGUF quantisations, ``org/repo-GGUF:QUANT``. Both
   answer the same OpenAI API on the same port.
 * ``spark-s<id>-lab``: JupyterLab for the owner, as the owner's uid, at
-  ``/console/<id>/``. ~/storage is the owner's folder in /almacen/home (it
+  ``/console/<id>/``. ~/storage is the owner's folder in /warehouse/home (it
   stays), ~/models-readonly the shared cache; the rest of the home lives
   in /var/lib/spark-sessions/<id>. When the session is over that home is
   copied, as the owner, to ~/storage/past-sessions/session-<id> and then
@@ -51,10 +51,10 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
-STORAGE = "/almacen/home"
+STORAGE = "/warehouse/home"
 LABEL = "spark.session"
 NOBODY_UID = 2999
 PAST = "past-sessions"

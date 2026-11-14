@@ -226,7 +226,7 @@ def test_a_continued_session_brings_back_its_files_once(agent):
 def _started(agent, monkeypatch, tmp_path, name, env=None):
     """Start ``name`` with docker faked; returns its env file as a dict."""
     monkeypatch.setattr(agent, "ROOT", str(tmp_path))
-    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "almacen"))
+    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "warehouse"))
     monkeypatch.setattr(agent.os, "chown", lambda *a: None)
     monkeypatch.setattr(agent, "docker", lambda *a, **k: (0, ""))
     bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1", **(env or {})})
@@ -464,7 +464,7 @@ def _command(agent, monkeypatch, tmp_path, model):
     """The docker command that starts a model session, and its env file."""
     seen = []
     monkeypatch.setattr(agent, "ROOT", str(tmp_path))
-    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "almacen"))
+    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "warehouse"))
     monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
     monkeypatch.setattr(agent.os, "chown", lambda *a: None)
     monkeypatch.setattr(agent, "docker", lambda *a, **k: seen.append(a) or (0, ""))
@@ -755,7 +755,7 @@ MAMBA = (
 
 def _bot(agent, monkeypatch, tmp_path, logs=MAMBA, run=(0, "")):
     monkeypatch.setattr(agent, "ROOT", str(tmp_path))
-    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "almacen"))
+    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "warehouse"))
     monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
     monkeypatch.setattr(agent.os, "chown", lambda *a: None)
 
@@ -825,7 +825,7 @@ def test_a_home_that_could_not_be_kept_is_told(agent, monkeypatch, tmp_path):
     folder = tmp_path / "9"
     (folder / "home").mkdir(parents=True)
     (folder / "owner.json").write_text(json.dumps({"uid": 2001, "user": "ana"}))
-    (tmp_path / "almacen" / "ana").mkdir(parents=True)
+    (tmp_path / "warehouse" / "ana").mkdir(parents=True)
     monkeypatch.setattr(
         bot,
         "as_owner",
