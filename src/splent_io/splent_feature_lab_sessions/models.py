@@ -99,6 +99,7 @@ INCIDENT_KINDS = (
     "save",  # the home could not be kept in the owner's storage
     "reshard",  # a big model could not be rewritten in small files
     "agent",  # the agent itself failed a round
+    "mining",  # a lab ran a miner or talked to a mining pool; it was killed
 )
 
 

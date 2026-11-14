@@ -701,6 +701,9 @@ msgstr "Sin trocear"
 msgid "Agent"
 msgstr "Agente"
 
+msgid "Mining"
+msgstr "Minería"
+
 msgid "Type"
 msgstr "Tipo"
 

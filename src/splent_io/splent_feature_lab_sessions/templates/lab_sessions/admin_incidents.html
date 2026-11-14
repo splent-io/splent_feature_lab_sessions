@@ -18,6 +18,7 @@
 .li-kind { font-size: .75rem; font-weight: 600; border-radius: 999px; padding: .15rem .6rem; white-space: nowrap; background: var(--s-subtle, #f1f3f5); }
 .li-kind-model, .li-kind-start, .li-kind-agent { color: #8c1d18; background: #fce8e6; }
 .li-kind-save, .li-kind-reshard { color: #8a4b00; background: #fff4e5; }
+.li-kind-mining { color: #fff; background: #b3261e; }
 </style>
 
 {% set kinds = {
@@ -27,6 +28,7 @@
     'save': _('Not saved'),
     'reshard': _('Not rewritten'),
     'agent': _('Agent'),
+    'mining': _('Mining'),
 } %}
 {% set new = incidents | selectattr('reviewed_at', 'none') | list | length %}
 

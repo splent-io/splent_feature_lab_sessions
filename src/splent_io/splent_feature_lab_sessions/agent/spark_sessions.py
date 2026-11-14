@@ -39,6 +39,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -48,7 +50,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -418,6 +420,29 @@ def serve_options(name, root=MODELS):
 #: nobody sends.
 MAX_SEQS = 32
 
+#: What a lab may not do to the machine: gain privileges (sudo and the other
+#: setuid programs do nothing), hold capabilities, or fork without end.
+LAB_LIMITS = [
+    "--security-opt",
+    "no-new-privileges",
+    "--cap-drop",
+    "ALL",
+    "--pids-limit",
+    "8192",
+]
+
+#: Mining software by name, and the pool protocol on a command line.
+MINER = re.compile(
+    r"\b(?:xmrig|xmr-stak|ethminer|lolminer|nbminer|gminer|nanominer|phoenixminer"
+    r"|teamredminer|bzminer|srbminer\w*|cpuminer\w*|ccminer|t-rex)\b"
+    r"|stratum\d?\+(?:tcp|ssl|tls)://",
+    re.I,
+)
+#: Ports mining pools take work on (stratum): no lab has business there.
+POOL_PORTS = {3333, 3334, 4444, 5555, 6666, 7777, 9999, 14433, 14444, 45700}
+#: Seconds between two looks at what the labs run.
+MINE_CHECK = 60
+
 #: fastsafetensors lays each weights file whole on the GPU before placing
 #: its tensors: a 46 GiB one (Gemma 4 31B) runs the machine out of memory.
 BIG_SHARD_GIB = 16
@@ -655,6 +680,55 @@ def model_command(session, max_len, root=MODELS, fast=True):
 FAST_LOAD_FAILED = re.compile(
     r'File "[^"]*fastsafetensors|fastsafetensors_weights_iterator', re.I
 )
+
+
+def mining_processes(top_text):
+    """(pid, command) of the miners in ``docker top <lab> -eo pid,args``."""
+    found = []
+    for line in top_text.splitlines()[1:]:
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit() and MINER.search(command):
+            found.append((int(pid), command.strip()))
+    return found
+
+
+def _address(hexaddr):
+    raw = bytes.fromhex(hexaddr)
+    raw = b"".join(raw[i : i + 4][::-1] for i in range(0, len(raw), 4))
+    return socket.inet_ntop(socket.AF_INET if len(raw) == 4 else socket.AF_INET6, raw)
+
+
+def pool_connections(net_text):
+    """(remote address, socket inode) of the open TCP connections to a pool
+    port, from a ``/proc/<pid>/net/tcp`` or ``tcp6`` table."""
+    found = []
+    for line in net_text.splitlines()[1:]:
+        f = line.split()
+        if len(f) < 10 or f[3] != "01":  # 01: established
+            continue
+        host, _, port = f[2].rpartition(":")
+        if int(port, 16) in POOL_PORTS:
+            found.append((f"{_address(host)}:{int(port, 16)}", f[9]))
+    return found
+
+
+def socket_owners(pids, inodes):
+    """The pids among ``pids`` that hold one of the sockets ``inodes``."""
+    wanted = {f"socket:[{i}]" for i in inodes}
+    owners = set()
+    for pid in pids:
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{pid}/fd/{fd}") in wanted:
+                    owners.add(pid)
+                    break
+            except OSError:
+                continue
+    return owners
 
 
 def fast_load_failed(log_text):
@@ -963,6 +1037,7 @@ class Agent:
         #: the model servers whose failure is already in it.
         self.problems = []
         self.told = set()
+        self.mining_checked = float("-inf")
         self.last_told = {}
         #: Models starting: when each container started, the most shown of
         #: its progress (it never goes back) and whether it downloaded.
@@ -1174,26 +1249,30 @@ class Agent:
                     }
                 )
             write_env(env_file, values)
-            args = common + [
-                "--user",
-                f"{uid}:{uid}",
-                "--env-file",
-                env_file,
-                "-w",
-                f"/home/{user}",
-                "-v",
-                f"{home}:/home/{user}",
-                "-v",
-                f"{MODELS}/hub:/lab/models:ro",
-                "-v",
-                f"{os.path.join(folder, 'passwd')}:/etc/passwd:ro",
-                "-v",
-                f"{os.path.join(folder, 'group')}:/etc/group:ro",
-                "-p",
-                f"{self.address}:{int(session['console_port'])}:8888",
-                "--shm-size",
-                "8g",
-            ]
+            args = (
+                common
+                + LAB_LIMITS
+                + [
+                    "--user",
+                    f"{uid}:{uid}",
+                    "--env-file",
+                    env_file,
+                    "-w",
+                    f"/home/{user}",
+                    "-v",
+                    f"{home}:/home/{user}",
+                    "-v",
+                    f"{MODELS}/hub:/lab/models:ro",
+                    "-v",
+                    f"{os.path.join(folder, 'passwd')}:/etc/passwd:ro",
+                    "-v",
+                    f"{os.path.join(folder, 'group')}:/etc/group:ro",
+                    "-p",
+                    f"{self.address}:{int(session['console_port'])}:8888",
+                    "--shm-size",
+                    "8g",
+                ]
+            )
             own = os.path.join(STORAGE, user)
             if session.get("uid") and os.path.isdir(own):
                 # Only the owner's folder: the others' names stay unseen.
@@ -1439,7 +1518,58 @@ class Agent:
         self.tidy({int(s["id"]) for s in wanted})
         self.split_big()
         containers = present()
+        try:
+            self.watch_mining(wanted, containers)
+        except Exception as e:  # a look that failed is no reason to stop
+            log(f"spark-sessions: mining check: {type(e).__name__}: {e}")
         return [self.report(s, containers) for s in wanted]
+
+    def watch_mining(self, wanted, containers):
+        """Stop whatever mines in a lab and tell the admin who it was."""
+        now = time.monotonic()
+        if now - self.mining_checked < MINE_CHECK:
+            return
+        self.mining_checked = now
+        for session in wanted:
+            name = f"spark-s{int(session['id'])}-lab"
+            if not (containers.get(name) or (0, False))[1]:
+                continue
+            code, top = docker("top", name, "-eo", "pid,args")
+            if code != 0:
+                continue
+            miners = mining_processes(top)
+            pids = [
+                int(line.split()[0])
+                for line in top.splitlines()[1:]
+                if line.split() and line.split()[0].isdigit()
+            ]
+            pools = []
+            if pids:
+                for table in ("tcp", "tcp6"):
+                    try:
+                        with open(f"/proc/{pids[0]}/net/{table}") as fh:
+                            pools += pool_connections(fh.read())
+                    except OSError:
+                        pass
+            if not miners and not pools:
+                continue
+            guilty = {pid for pid, _ in miners}
+            guilty |= socket_owners(pids, [inode for _, inode in pools])
+            for pid in guilty:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            commands = dict(miners)
+            for line in top.splitlines()[1:]:
+                pid, _, command = line.strip().partition(" ")
+                if pid.isdigit() and int(pid) in guilty:
+                    commands.setdefault(int(pid), command.strip())
+            lines = [commands[p] for p in sorted(commands)] + [
+                f"-> {address}" for address, _ in pools
+            ]
+            log(f"spark-sessions: mining in {name}: {'; '.join(lines)[:300]}")
+            self.problem("mining", "; ".join(lines), "\n".join(lines), session)
 
     def split_big(self):
         """Every five minutes, while no model is starting, rewrite in pieces

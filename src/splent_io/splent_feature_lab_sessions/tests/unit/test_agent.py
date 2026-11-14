@@ -856,3 +856,65 @@ def test_a_model_server_takes_few_requests_at_once(agent, tmp_path):
     session = dict(_session(), model="unsloth/Qwen3-8B-GGUF:Q4_K_M")
     kind, args = agent.model_command(session, "32768", str(tmp_path))
     assert kind == "llama" and "--max-num-seqs" not in args
+
+
+def test_a_lab_cannot_gain_privileges_or_fork_without_end(agent, monkeypatch, tmp_path):
+    seen = []
+    bot = _bot(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: seen.append(a) or (0, ""))
+    monkeypatch.setattr(bot, "lab_image", "img")
+    bot.start("spark-s7-lab", _session(mode="code", model=None))
+    args = seen[-1]
+    assert args[args.index("--security-opt") + 1] == "no-new-privileges"
+    assert args[args.index("--cap-drop") + 1] == "ALL"
+    assert int(args[args.index("--pids-limit") + 1]) > 0
+
+
+TOP = """PID                 COMMAND
+4100                bash -c jupyter lab
+4200                python train.py --epochs 3
+4300                ./xmrig -o pool.example:443 -u wallet
+4400                /tmp/.x/update --url stratum+tcp://pool.example:3333
+"""
+
+# 10.0.0.2 talking to 1.2.3.4:3333 (established, inode 999) and listening on 8888.
+NET = """  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0200000A:A1B2 04030201:0D05 01 00000000:00000000 00:00000000 00000000  2001        0 999 1
+   1: 00000000:22B8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2001        0 555 1
+   2: 0200000A:A1B3 04030201:01BB 01 00000000:00000000 00:00000000 00000000  2001        0 777 1
+"""
+
+
+def test_miners_are_known_by_name_or_by_pool_protocol(agent):
+    assert [pid for pid, _ in agent.mining_processes(TOP)] == [4300, 4400]
+
+
+def test_connections_to_a_pool_port_are_found(agent):
+    assert agent.pool_connections(NET) == [("1.2.3.4:3333", "999")]
+
+
+def test_a_miner_in_a_lab_is_killed_and_told(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        agent, "docker", lambda *a, **k: (0, TOP) if a[0] == "top" else (0, "")
+    )
+    killed = []
+    monkeypatch.setattr(agent.os, "kill", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(agent, "socket_owners", lambda pids, inodes: set())
+    session = _session(mode="code", model=None)
+    bot.watch_mining([session], {"spark-s7-lab": (7, True)})
+    assert sorted(killed) == [4300, 4400]
+    assert [p["kind"] for p in bot.problems] == ["mining"]
+    assert "xmrig" in bot.problems[0]["summary"] and bot.problems[0]["id"] == 7
+    # Once a minute, not every round.
+    bot.watch_mining([session], {"spark-s7-lab": (7, True)})
+    assert sorted(killed) == [4300, 4400]
+
+
+def test_a_lab_that_mines_nothing_is_left_alone(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    top = "PID COMMAND\n4100 bash -c jupyter lab\n4200 python train.py\n"
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: (0, top))
+    monkeypatch.setattr(agent.os, "kill", lambda *a: pytest.fail("killed"))
+    bot.watch_mining([_session(mode="code")], {"spark-s7-lab": (7, True)})
+    assert bot.problems == []
