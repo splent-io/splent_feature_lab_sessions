@@ -272,21 +272,17 @@ def resumed_from(reservation_id: int):
 
 
 def continue_window(old, now):
-    """(start, end) in UTC for continuing ``old`` at ``now``: from the
-    :00 or :30 under way (local time) for as long as ``old`` lasted, rounded
-    up to half hours; half an hour more if less than 20 minutes were left."""
+    """(start, end) in UTC for continuing ``old`` at ``now``: from this
+    minute for as long as ``old`` lasted (whole minutes, half an hour at
+    least)."""
     from datetime import timedelta
 
     from splent_io.splent_feature_reservations import timeutil
 
-    local = timeutil.to_local(now).replace(second=0, microsecond=0)
-    start_local = local - timedelta(minutes=local.minute % 30)
+    start = now.replace(second=0, microsecond=0)
     lasted = max((old.end - old.start).total_seconds(), 1)
-    halves = max(1, -(-int(lasted) // 1800))
-    end_local = start_local + timedelta(minutes=30 * halves)
-    if (end_local - local) < timedelta(minutes=20):
-        end_local += timedelta(minutes=30)
-    return timeutil.to_utc(start_local), timeutil.to_utc(end_local)
+    minutes = max(30, -(-int(lasted) // 60))
+    return start, start + timedelta(minutes=minutes)
 
 
 def _bounded(value, low: int, high: int):

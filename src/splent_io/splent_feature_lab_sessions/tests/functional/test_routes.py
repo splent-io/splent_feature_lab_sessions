@@ -668,15 +668,14 @@ def test_a_continued_session_lasts_what_the_old_one_did(test_client):
         end = datetime(2026, 11, 13, 10, 10)  # ended early
 
     with test_client.application.app_context():
-        now = timeutil.to_utc(datetime(2026, 11, 13, 17, 12))
+        now = timeutil.to_utc(datetime(2026, 11, 13, 17, 12, 40))
         start, end = continue_window(Old, now)
-        assert timeutil.to_local(start) == datetime(2026, 11, 13, 17, 0)
-        assert timeutil.to_local(end) == datetime(2026, 11, 13, 18, 30)
-        # Less than 20 minutes left: half an hour more.
-        now = timeutil.to_utc(datetime(2026, 11, 13, 17, 25))
+        assert timeutil.to_local(start) == datetime(2026, 11, 13, 17, 12)
+        assert timeutil.to_local(end) == datetime(2026, 11, 13, 18, 22)
+        # Twenty minutes: half an hour, the least a booking lasts.
         Old.end = datetime(2026, 11, 13, 9, 20)
         start, end = continue_window(Old, now)
-        assert timeutil.to_local(end) == datetime(2026, 11, 13, 18, 0)
+        assert timeutil.to_local(end) == datetime(2026, 11, 13, 17, 42)
 
 
 def test_the_chat_looks_like_a_chat(test_client):

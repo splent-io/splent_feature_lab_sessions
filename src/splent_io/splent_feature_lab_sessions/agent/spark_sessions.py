@@ -51,7 +51,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -431,6 +431,125 @@ LAB_LIMITS = [
     "--pids-limit",
     "8192",
 ]
+
+#: The labs' own network: no lab sees another (no icc), and what leaves it
+#: goes through LAB_CHAIN, jumped to from DOCKER-USER.
+LAB_NETWORK = "spark-labs"
+LAB_SUBNET = "172.30.0.0/16"
+LAB_BRIDGE = "br-sparklabs"
+LAB_CHAIN = "SPARK-LABS"
+#: Where a lab may not go: the lab's networks, the machines' public subnet,
+#: link-local (cloud metadata) and carrier-grade NAT.
+LAB_DENIED = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+    "150.214.188.0/24",
+]
+#: The model servers of the machine (the portal gives them these ports).
+MODEL_PORTS = "30000:44999"
+#: Seconds between two looks at the network and its rules.
+GUARD_CHECK = 60
+
+
+def lab_rules(address):
+    """What a lab may send, in order: answers to what came in, its machine's
+    model servers, DNS and the web; nothing else (a miner on 443 still gets
+    through, but no pool port, no SSH and nothing on the lab's networks)."""
+    rules = [
+        ["-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "RETURN"],
+        [
+            "-p",
+            "tcp",
+            "-m",
+            "conntrack",
+            "--ctorigdst",
+            address,
+            "--ctorigdstport",
+            MODEL_PORTS,
+            "-j",
+            "RETURN",
+        ],
+        ["-p", "udp", "--dport", "53", "-j", "RETURN"],
+        ["-p", "tcp", "--dport", "53", "-j", "RETURN"],
+    ]
+    rules += [["-d", net, "-j", "REJECT"] for net in LAB_DENIED]
+    rules += [
+        ["-p", "tcp", "-m", "multiport", "--dports", "80,443", "-j", "RETURN"],
+        ["-j", "REJECT"],
+    ]
+    return rules
+
+
+def iptables(*args):
+    try:
+        res = subprocess.run(
+            ["iptables", "-w", "10", *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        return res.returncode, res.stdout + res.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def guard_labs(address):
+    """Make sure the labs' network and its rules are there (Docker or a
+    reboot may have taken them). Returns what is wrong, or "" if nothing."""
+    code, out = docker(
+        "network",
+        "inspect",
+        "-f",
+        '{{index .Options "com.docker.network.bridge.name"}}',
+        LAB_NETWORK,
+    )
+    if code != 0:
+        code, out = docker(
+            "network",
+            "create",
+            "--driver",
+            "bridge",
+            "--subnet",
+            LAB_SUBNET,
+            "-o",
+            f"com.docker.network.bridge.name={LAB_BRIDGE}",
+            "-o",
+            "com.docker.network.bridge.enable_icc=false",
+            "--label",
+            f"{LAB_NETWORK}=1",
+            LAB_NETWORK,
+        )
+        if code != 0:
+            return f"could not create the network {LAB_NETWORK}: {out.strip()[-200:]}"
+    elif out.strip() != LAB_BRIDGE:
+        return f"the network {LAB_NETWORK} is not on {LAB_BRIDGE}"
+    rules = lab_rules(address)
+    code, out = iptables("-S", LAB_CHAIN)
+    if code != 0:
+        code, out = iptables("-N", LAB_CHAIN)
+        if code != 0:
+            return f"could not create {LAB_CHAIN}: {out.strip()[-200:]}"
+        out = ""
+    have = [line for line in out.splitlines() if line.startswith(f"-A {LAB_CHAIN} ")]
+    if len(have) != len(rules) or any(
+        iptables("-C", LAB_CHAIN, *rule)[0] != 0 for rule in rules
+    ):
+        iptables("-F", LAB_CHAIN)
+        for rule in rules:
+            code, out = iptables("-A", LAB_CHAIN, *rule)
+            if code != 0:
+                return f"could not fill {LAB_CHAIN}: {out.strip()[-200:]}"
+    jump = ["DOCKER-USER", "-i", LAB_BRIDGE, "-j", LAB_CHAIN]
+    if iptables("-C", *jump)[0] != 0:
+        code, out = iptables("-I", jump[0], "1", *jump[1:])
+        if code != 0:
+            return f"could not jump to {LAB_CHAIN}: {out.strip()[-200:]}"
+    return ""
+
 
 #: Mining software by name, and the pool protocol on a command line.
 MINER = re.compile(
@@ -1157,6 +1276,8 @@ class Agent:
         #: the next, and those that could not be.
         self.splitting = None
         self.next_split = 0.0
+        self.guarded = False
+        self.next_guard = 0.0
         self.split_failed = set()
         self.plain_file = os.path.join(ROOT, "plain-load.json")
         try:
@@ -1166,6 +1287,21 @@ class Agent:
             self.plain = set()
 
     # portal
+
+    def guard(self, force=False):
+        """Whether the labs' network and rules are in place; looked at once
+        a minute, or now if ``force`` and the last look found them missing.
+        No lab starts without them."""
+        now = time.monotonic()
+        if now < self.next_guard and (self.guarded or not force):
+            return self.guarded
+        self.next_guard = now + GUARD_CHECK
+        wrong = guard_labs(self.address)
+        if wrong:
+            log(f"spark-sessions: {wrong}")
+            self.problem("agent", f"labs not started: {wrong}")
+        self.guarded = not wrong
+        return self.guarded
 
     def problem(self, kind, summary, detail="", session=None, model=None):
         """Keep something that went wrong for the admin to see."""
@@ -1299,6 +1435,8 @@ class Agent:
                 + command
             )
         else:
+            if not self.guard(force=True):
+                return
             user = session["user"]
             uid = int(session.get("uid") or NOBODY_UID)
             home = os.path.join(folder, "home")
@@ -1376,6 +1514,8 @@ class Agent:
                     f"{os.path.join(folder, 'passwd')}:/etc/passwd:ro",
                     "-v",
                     f"{os.path.join(folder, 'group')}:/etc/group:ro",
+                    "--network",
+                    LAB_NETWORK,
                     "-p",
                     f"{self.address}:{int(session['console_port'])}:8888",
                     "--shm-size",
@@ -1625,6 +1765,7 @@ class Agent:
         containers = present()
         if not self.heard:
             return []
+        self.guard()
         remove, start = plan(wanted, containers)
         by_name = {n: s for s in wanted for n in names_of(s)}
         for name in remove:

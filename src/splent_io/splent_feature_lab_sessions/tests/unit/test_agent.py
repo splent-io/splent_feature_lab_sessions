@@ -17,6 +17,16 @@ def agent():
     return module
 
 
+@pytest.fixture(autouse=True)
+def _no_firewall(request, monkeypatch):
+    """No test touches the real network or firewall: the labs' guard is
+    taken as in place unless a test says otherwise."""
+    if "agent" in request.fixturenames:
+        module = request.getfixturevalue("agent")
+        monkeypatch.setattr(module, "guard_labs", lambda address: "")
+        monkeypatch.setattr(module, "iptables", lambda *a: (1, "no iptables"))
+
+
 def _session(**extra):
     base = {
         "id": 7,
@@ -1037,3 +1047,105 @@ def test_who_runs_says_the_user_and_the_command(agent):
     user, line = agent.who_runs(os.getpid())
     assert user == me
     assert line.startswith(f"{os.getpid()} {user}") and "python" in line
+
+
+def test_a_lab_runs_on_its_own_network(agent, monkeypatch, tmp_path):
+    seen = []
+    bot = _bot(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: seen.append(a) or (0, ""))
+    bot.start("spark-s7-lab", _session(mode="code", model=None))
+    args = seen[-1]
+    assert args[args.index("--network") + 1] == agent.LAB_NETWORK
+
+
+def test_no_lab_starts_without_its_network_rules(agent, monkeypatch, tmp_path):
+    seen = []
+    bot = _bot(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: seen.append(a) or (0, ""))
+    monkeypatch.setattr(agent, "guard_labs", lambda address: "no iptables")
+    bot.start("spark-s7-lab", _session(mode="code", model=None))
+    assert not any(a and a[0] == "run" for a in seen)
+    assert bot.problems[-1]["kind"] == "agent"
+    assert "no iptables" in bot.problems[-1]["summary"]
+    # A model server needs no such rules.
+    bot.start("spark-s7-model", _session())
+    assert any(a and a[0] == "run" for a in seen)
+
+
+def test_a_lab_may_reach_its_models_dns_and_the_web_only(agent):
+    rules = [" ".join(r) for r in agent.lab_rules("10.200.0.11")]
+    assert rules[0].endswith("RELATED,ESTABLISHED -j RETURN")
+    assert "--ctorigdst 10.200.0.11 --ctorigdstport 30000:44999 -j RETURN" in rules[1]
+    web = next(i for i, r in enumerate(rules) if "80,443" in r)
+    for net in ("10.0.0.0/8", "192.168.0.0/16", "150.214.188.0/24"):
+        assert rules.index(f"-d {net} -j REJECT") < web
+    assert rules[-1] == "-j REJECT"
+    assert sum("--dport 53" in r for r in rules) == 2
+
+
+def _firewall(agent, monkeypatch, network="br-sparklabs", chain=None, jump=True):
+    """Fake docker and iptables; returns the calls made to each."""
+    calls = {"docker": [], "iptables": []}
+    state = {"chain": chain, "jump": jump}
+
+    def docker(*a, **k):
+        calls["docker"].append(a)
+        if a[:2] == ("network", "inspect"):
+            return (0, network + "\n") if network else (1, "no such network")
+        return 0, ""
+
+    def iptables(*a):
+        calls["iptables"].append(a)
+        if a[0] == "-S":
+            if state["chain"] is None:
+                return 1, "No chain"
+            return 0, "\n".join(["-N SPARK-LABS"] + state["chain"])
+        if a[0] == "-N":
+            state["chain"] = []
+        if a[0] == "-C" and a[1] == "DOCKER-USER":
+            return (0, "") if state["jump"] else (1, "")
+        if a[0] == "-C":
+            return (0, "") if state["chain"] else (1, "")
+        return 0, ""
+
+    monkeypatch.setattr(agent, "docker", docker)
+    monkeypatch.setattr(agent, "iptables", iptables)
+    return calls
+
+
+def test_the_guard_creates_network_chain_and_jump(agent, monkeypatch):
+    monkeypatch.undo()
+    calls = _firewall(agent, monkeypatch, network=None, jump=False)
+    assert agent.guard_labs("10.200.0.11") == ""
+    create = next(a for a in calls["docker"] if a[:2] == ("network", "create"))
+    assert "com.docker.network.bridge.enable_icc=false" in create
+    assert "com.docker.network.bridge.name=br-sparklabs" in create
+    appended = [a for a in calls["iptables"] if a[0] == "-A"]
+    assert len(appended) == len(agent.lab_rules("10.200.0.11"))
+    assert ("-I", "DOCKER-USER", "1", "-i", "br-sparklabs", "-j", "SPARK-LABS") in calls[
+        "iptables"
+    ]
+
+
+def test_the_guard_leaves_rules_in_place_alone(agent, monkeypatch):
+    monkeypatch.undo()
+    rules = agent.lab_rules("10.200.0.11")
+    calls = _firewall(
+        agent, monkeypatch, chain=[f"-A SPARK-LABS x{i}" for i in range(len(rules))]
+    )
+    assert agent.guard_labs("10.200.0.11") == ""
+    assert not [a for a in calls["iptables"] if a[0] in ("-F", "-A", "-I")]
+    assert not [a for a in calls["docker"] if a[:2] == ("network", "create")]
+
+
+def test_the_guard_refills_a_chain_that_lost_rules(agent, monkeypatch):
+    monkeypatch.undo()
+    calls = _firewall(agent, monkeypatch, chain=["-A SPARK-LABS -j RETURN"])
+    assert agent.guard_labs("10.200.0.11") == ""
+    assert ("-F", "SPARK-LABS") in calls["iptables"]
+
+
+def test_the_guard_will_not_use_a_network_on_another_bridge(agent, monkeypatch):
+    monkeypatch.undo()
+    _firewall(agent, monkeypatch, network="docker0")
+    assert "br-sparklabs" in agent.guard_labs("10.200.0.11")
