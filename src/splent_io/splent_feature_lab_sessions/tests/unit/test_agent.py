@@ -1030,6 +1030,10 @@ def test_who_runs_says_the_user_and_the_command(agent):
     import os
     import pwd
 
+    try:
+        me = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:  # a container with no name for this uid
+        me = str(os.getuid())
     user, line = agent.who_runs(os.getpid())
-    assert user == pwd.getpwuid(os.getuid()).pw_name
+    assert user == me
     assert line.startswith(f"{os.getpid()} {user}") and "python" in line
