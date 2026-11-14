@@ -156,13 +156,17 @@ def test_a_code_session_is_told_which_models_are_here_and_how_to_load_one(agent)
     text = "".join(c["source"] for c in nb["cells"] if c["cell_type"] == "markdown")
     code = [c["source"] for c in nb["cells"] if c["cell_type"] == "code"]
     assert "**16 GB**" in text
-    assert "| `acme/big` | 60 |" in text and "| `acme/Next-GGUF:Q4` | 2 | GGUF |" in text
+    assert (
+        "| `acme/big` | 60 |" in text and "| `acme/Next-GGUF:Q4` | 2 | GGUF |" in text
+    )
     assert "~/.cache" in text  # what is downloaded is not kept
     assert code[1] == "%pip install -q transformers accelerate"
     # The smallest chat model that fits: not the embedding, GGUF or branch.
     assert "name = 'acme/small'" in code[2] and "local_files_only=True" in code[2]
     # Nothing that fits: no example, still the list.
-    none = agent.welcome_notebook(_session(mode="code", model=None, memory_gb=4), models[:1])
+    none = agent.welcome_notebook(
+        _session(mode="code", model=None, memory_gb=4), models[:1]
+    )
     assert len([c for c in none["cells"] if c["cell_type"] == "code"]) == 1
     assert "acme/big" in str(none)
 

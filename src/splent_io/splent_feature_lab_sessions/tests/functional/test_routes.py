@@ -485,7 +485,11 @@ def test_a_code_session_lists_the_models_of_its_machine(test_client):
     )
     with test_client.application.app_context():
         gib = {r.name: r.gib for r in CachedModel.query.filter_by(node=1)}
-        assert gib == {"acme/Small-3B": 5.7, "acme/Next-GGUF:Q4": 87.2, "acme/big": None}
+        assert gib == {
+            "acme/Small-3B": 5.7,
+            "acme/Next-GGUF:Q4": 87.2,
+            "acme/big": None,
+        }
     # A later report without sizes keeps the ones known.
     test_client.post(
         "/sessions/api/node/1",
