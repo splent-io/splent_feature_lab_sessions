@@ -164,7 +164,10 @@
     root.style.height = Math.max(288, window.innerHeight - top - 12) + 'px';
   }
   fill();
+  // What sits above moves while the page settles (fonts, banners): follow it.
   window.addEventListener('resize', fill);
+  window.addEventListener('load', fill);
+  if (window.ResizeObserver) new ResizeObserver(fill).observe(document.body);
   var log = document.getElementById('lc-log'), input = document.getElementById('lc-input');
   var send = document.getElementById('lc-send'), form = document.getElementById('lc-form');
   var down = document.getElementById('lc-down'), tray = document.getElementById('lc-files');
