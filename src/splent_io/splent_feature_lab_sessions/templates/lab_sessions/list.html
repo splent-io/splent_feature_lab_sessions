@@ -3,8 +3,7 @@
 {% block title %}{{ _('My sessions') }}{% endblock %}
 
 {% block content %}
-<h1 class="h2 mb-1"><b>{{ _('My sessions') }}</b></h1>
-<p class="text-muted">{{ _('A session starts by itself when one of your bookings begins: JupyterLab and, if you booked one, the model. Ending it ends the booking. Your files are kept in your storage, and «Continue» picks the session up again.') }}</p>
+<h1 class="h2 mb-4"><b>{{ _('My sessions') }}</b></h1>
 
 {% if rows %}
 <div class="table-responsive">
@@ -35,7 +34,7 @@
                 {% endif %}
                 {% if r.id in saved %}
                 <form method="post" action="{{ url_for('lab_sessions.resume', reservation_id=r.id) }}" class="d-inline"
-                      data-confirm="{{ _('A new session starts now, for as long as this one lasted, with the files it left in your home.') }}"
+                      data-confirm="{{ _('It starts now, with the files this one left.') }}"
                       data-confirm-title="{{ _('Continue the session') }}" data-confirm-button="{{ _('Continue') }}">
                     {{ action_form.csrf_token }}
                     <button class="btn btn-primary btn-sm" type="submit">{{ _('Continue') }}</button>
@@ -53,7 +52,6 @@
 {% else %}
 <div class="empty-state">
     <p class="empty-state__title">{{ _('You have had no session yet.') }}</p>
-    <p class="empty-state__text">{{ _('Book a model or the GPU: when the booking begins, its session appears here.') }}</p>
     <div class="empty-state__actions">
         <a class="btn btn-primary btn-sm" href="{{ url_for('reservations.new') }}">{{ _('Book') }}</a>
         <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('reservations.mine') }}">{{ _('My bookings') }}</a>

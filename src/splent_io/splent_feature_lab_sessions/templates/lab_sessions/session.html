@@ -19,6 +19,8 @@
 .ls-detail { font-size: .8rem; color: var(--s-text-muted, #5d6b82); margin-top: .2rem; }
 .ls-detail.is-failed { font-family: var(--bs-font-monospace); font-size: .75rem; color: var(--s-danger, #c8323c); word-break: break-all; }
 .ls-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.ls-files { list-style: none; padding: 0; margin: 0; display: grid; gap: .4rem; }
+.ls-files code { margin-right: .4rem; }
 .ls-field { display: flex; gap: .5rem; align-items: center; margin-bottom: .5rem; }
 .ls-field label { width: 6.5rem; flex: none; font-size: .85rem; color: var(--s-text-secondary, #5b6678); }
 .ls-field code { flex: 1; padding: .35rem .55rem; background: var(--s-surface-hover, #f4f6fa); border-radius: .35rem; font-size: .82rem; word-break: break-all; }
@@ -33,18 +35,18 @@
     <h2>{{ _('What is running') }}</h2>
     {% if reservation.mode == 'model' %}
     <div class="ls-row">
-      <div class="ls-what"><b>{{ _('The model') }}</b><small>{{ _('The first start downloads it; that can take several minutes.') }}</small>
+      <div class="ls-what"><b>{{ _('The model') }}</b>
         <div class="ls-detail" data-ls-detail></div></div>
       {{ badge('model', state.model) }}
     </div>
     {% endif %}
     <div class="ls-row">
-      <div class="ls-what"><b>JupyterLab</b><small>{{ _('Notebooks, a terminal and your files, in the browser.') }}</small></div>
+      <div class="ls-what"><b>JupyterLab</b></div>
       {{ badge('console', state.console) }}
     </div>
-    <p class="small text-muted mt-2 mb-0">{% if resumed %}{{ _('This session continues session %(num)s: its files are in your home.', num=resumed) }} {% endif %}{{ _('When it ends, the files of your home are kept in storage/past-sessions/ and you can continue from them.') }}</p>
+    {% if resumed %}<p class="small text-muted mt-2 mb-0">{{ _('This session continues session %(num)s: its files are in your home.', num=resumed) }}</p>{% endif %}
     {% if reservation.node_list|length > 1 %}
-    <p class="small text-muted mt-2 mb-0">{{ _('A session runs on the first machine of the booking; using both machines together is not available yet.') }}</p>
+    <p class="small text-muted mt-2 mb-0">{{ _('Only the first machine of the booking is used.') }}</p>
     {% endif %}
     <div class="ls-actions">
       <a class="btn btn-primary{% if state.console != 'ready' %} disabled{% endif %}" data-ls-open="console" href="/console/{{ reservation.id }}/lab" target="_blank" rel="noopener">{{ _('Open JupyterLab') }}</a>
@@ -59,7 +61,7 @@
   {% if reservation.mode == 'model' %}
   <div class="ls-card">
     <h2>{{ _('The API') }}</h2>
-    <p class="small text-muted">{{ _('OpenAI-compatible. The key works only while your booking is on. Inside JupyterLab it is already set in OPENAI_BASE_URL, OPENAI_API_KEY and MODEL.') }}</p>
+    <p class="small text-muted">{{ _('OpenAI-compatible. Already set in JupyterLab as OPENAI_BASE_URL, OPENAI_API_KEY and MODEL.') }}</p>
     <div class="ls-field"><label>{{ _('Base URL') }}</label><code>{{ base_url }}</code></div>
     <div class="ls-field"><label>{{ _('Key') }}</label><code>{{ api_key }}</code></div>
     <div class="ls-field"><label>{{ _('Model') }}</label><code>{{ reservation.model }}</code></div>
@@ -80,9 +82,11 @@ print(reply.choices[0].message.content)</pre>
 
   <div class="ls-card">
     <h2>{{ _('Your files') }}</h2>
-    <p class="mb-1">{{ _('In JupyterLab, keep what you want to keep in the %(folder)s folder: it is your storage and it stays after the booking.', folder='<code>storage</code>'|safe) }}</p>
-    <p class="mb-1">{{ _('%(folder)s holds the models already downloaded on the machine: you can load them, not save there.', folder='<code>models-readonly</code>'|safe) }}</p>
-    <p class="mb-0 text-muted small">{{ _('When the booking ends, at %(time)s, the rest of your home is copied to %(folder)s (caches and files over 2 GB are left out) and removed from the machine.', time=pretty(reservation.end, false), folder='<code>storage/past-sessions/</code>'|safe) }}</p>
+    <ul class="ls-files">
+      <li><code>storage</code> {{ _('your storage: it stays') }}</li>
+      <li><code>models-readonly</code> {{ _('downloaded models, read only') }}</li>
+      <li><code>storage/past-sessions/</code> {{ _('the rest of your home, at %(time)s', time=pretty(reservation.end, false)) }}</li>
+    </ul>
   </div>
 </div>
 {% endblock %}
