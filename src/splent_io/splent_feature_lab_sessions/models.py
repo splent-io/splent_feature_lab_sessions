@@ -118,6 +118,7 @@ INCIDENT_KINDS = (
     "reshard",  # a big model could not be rewritten in small files
     "agent",  # the agent itself failed a round
     "mining",  # a lab ran a miner or talked to a mining pool; it was killed
+    "gpu",  # the GPU ran flat out for long with no code session
 )
 
 

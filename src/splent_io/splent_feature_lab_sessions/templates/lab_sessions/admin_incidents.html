@@ -19,6 +19,7 @@
 .li-kind-model, .li-kind-start, .li-kind-agent { color: #8c1d18; background: #fce8e6; }
 .li-kind-save, .li-kind-reshard { color: #8a4b00; background: #fff4e5; }
 .li-kind-mining { color: #fff; background: #b3261e; }
+.li-kind-gpu { color: #fff; background: #a35200; }
 </style>
 
 {% set kinds = {
@@ -29,6 +30,7 @@
     'reshard': _('Not rewritten'),
     'agent': _('Agent'),
     'mining': _('Mining'),
+    'gpu': _('GPU flat out'),
 } %}
 {% set new = incidents | selectattr('reviewed_at', 'none') | list | length %}
 

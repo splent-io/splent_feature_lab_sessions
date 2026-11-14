@@ -37,6 +37,7 @@ through 0600 env files, never through the command line.
 
 import json
 import os
+import pwd
 import re
 import shutil
 import signal
@@ -50,7 +51,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -442,6 +443,12 @@ MINER = re.compile(
 POOL_PORTS = {3333, 3334, 4444, 5555, 6666, 7777, 9999, 14433, 14444, 45700}
 #: Seconds between two looks at what the labs run.
 MINE_CHECK = 60
+#: A GPU this busy (in %) this long (in seconds) with no code session on
+#: the machine is none of the portal's doing: a miner renamed, or someone
+#: working on the machine by hand. The admin is told who runs on it.
+GPU_BUSY = 90
+GPU_BUSY_FOR = 30 * 60
+GPU_CHECK = 60
 
 #: fastsafetensors lays each weights file whole on the GPU before placing
 #: its tensors: a 46 GiB one (Gemma 4 31B) runs the machine out of memory.
@@ -729,6 +736,72 @@ def socket_owners(pids, inodes):
             except OSError:
                 continue
     return owners
+
+
+def nvidia_smi(*query):
+    """What nvidia-smi answers to ``query``, as CSV; empty if it cannot."""
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", *query, "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return res.stdout if res.returncode == 0 else ""
+
+
+def gpu_use(text):
+    """The busiest GPU's use in %, from nvidia-smi; None if it says none."""
+    values = [int(v) for v in re.findall(r"^\s*(\d+)\s*$", text, re.M)]
+    return max(values) if values else None
+
+
+def gpu_processes(text):
+    """The pids computing on the GPU, from nvidia-smi."""
+    pids = []
+    for line in text.splitlines():
+        pid = line.split(",")[0].strip()
+        if pid.isdigit():
+            pids.append(int(pid))
+    return pids
+
+
+def who_runs(pid, containers=None):
+    """Whose a process is: its user, its container (by name, from
+    ``containers``, short id to name) and its command line."""
+    root = f"/proc/{pid}"
+    user = "?"
+    try:
+        with open(f"{root}/status") as fh:
+            for line in fh:
+                if line.startswith("Uid:"):
+                    uid = int(line.split()[1])
+                    try:
+                        user = pwd.getpwuid(uid).pw_name
+                    except KeyError:
+                        user = str(uid)
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    where = ""
+    try:
+        with open(f"{root}/cgroup") as fh:
+            found = re.search(r"docker[-/]([0-9a-f]{12,64})", fh.read())
+        if found:
+            short = found.group(1)[:12]
+            where = (containers or {}).get(short, short)
+    except OSError:
+        pass
+    try:
+        with open(f"{root}/cmdline", "rb") as fh:
+            command = fh.read().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        command = ""
+    line = f"{pid} {user}" + (f" [{where}]" if where else "")
+    return user, f"{line}: {command.strip()[:200]}"
 
 
 def fast_load_failed(log_text):
@@ -1052,6 +1125,11 @@ class Agent:
         self.problems = []
         self.told = set()
         self.mining_checked = float("-inf")
+        #: Since when the GPU runs flat out with no code session, and
+        #: whether the admin heard of it already.
+        self.gpu_checked = float("-inf")
+        self.busy_since = None
+        self.busy_told = False
         self.last_told = {}
         #: Models starting: when each container started, the most shown of
         #: its progress (it never goes back) and whether it downloaded.
@@ -1560,6 +1638,10 @@ class Agent:
             self.watch_mining(wanted, containers)
         except Exception as e:  # a look that failed is no reason to stop
             log(f"spark-sessions: mining check: {type(e).__name__}: {e}")
+        try:
+            self.watch_gpu(wanted, containers)
+        except Exception as e:
+            log(f"spark-sessions: GPU check: {type(e).__name__}: {e}")
         return [self.report(s, containers) for s in wanted]
 
     def watch_mining(self, wanted, containers):
@@ -1608,6 +1690,56 @@ class Agent:
             ]
             log(f"spark-sessions: mining in {name}: {'; '.join(lines)[:300]}")
             self.problem("mining", "; ".join(lines), "\n".join(lines), session)
+
+    def watch_gpu(self, wanted, containers):
+        """Tell the admin, once, when the GPU has run flat out for half an
+        hour with no code session: who runs on it. Nothing is stopped."""
+        now = time.monotonic()
+        if now - self.gpu_checked < GPU_CHECK:
+            return
+        self.gpu_checked = now
+
+        def running(name):
+            return (containers.get(name) or (0, False))[1]
+
+        coding = any(
+            s.get("mode") == "code" and running(f"spark-s{int(s['id'])}-lab")
+            for s in wanted
+        )
+        use = gpu_use(nvidia_smi("--query-gpu=utilization.gpu"))
+        if coding or use is None or use < GPU_BUSY:
+            self.busy_since = None
+            self.busy_told = False
+            return
+        if self.busy_since is None:
+            self.busy_since = now
+        if self.busy_told or now - self.busy_since < GPU_BUSY_FOR:
+            return
+        self.busy_told = True
+        _, ps = docker("ps", "--format", "{{.ID}}\t{{.Names}}")
+        names = dict(line.split("\t", 1) for line in ps.splitlines() if "\t" in line)
+        found = [
+            who_runs(pid, names)
+            for pid in gpu_processes(nvidia_smi("--query-compute-apps=pid"))
+        ]
+        users = sorted({user for user, _ in found})
+        lines = [line for _, line in found]
+        models = [
+            s
+            for s in wanted
+            if s.get("model") and running(f"spark-s{int(s['id'])}-model")
+        ]
+        minutes = round((now - self.busy_since) / 60)
+        summary = f"GPU at {use}% for {minutes} min with no code session" + (
+            f"; users: {', '.join(users)}" if users else ""
+        )
+        log(f"spark-sessions: {summary}")
+        self.problem(
+            "gpu",
+            summary,
+            "\n".join(lines) or "nvidia-smi lists no process",
+            models[0] if len(models) == 1 else None,
+        )
 
     def split_big(self):
         """Every five minutes, while no model is starting, rewrite in pieces

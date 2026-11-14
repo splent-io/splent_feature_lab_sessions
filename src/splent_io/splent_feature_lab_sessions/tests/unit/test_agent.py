@@ -965,3 +965,71 @@ def test_a_lab_that_mines_nothing_is_left_alone(agent, monkeypatch, tmp_path):
     monkeypatch.setattr(agent.os, "kill", lambda *a: pytest.fail("killed"))
     bot.watch_mining([_session(mode="code")], {"spark-s7-lab": (7, True)})
     assert bot.problems == []
+
+
+def test_gpu_use_and_processes_come_from_nvidia_smi(agent):
+    assert agent.gpu_use("97\n") == 97
+    assert agent.gpu_use("12\n100\n") == 100
+    assert agent.gpu_use("[N/A]\n") is None and agent.gpu_use("") is None
+    assert agent.gpu_processes("4300, /tmp/x\n4400\nno\n") == [4300, 4400]
+
+
+def _gpu(agent, monkeypatch, use):
+    clock = [1000.0]
+    monkeypatch.setattr(agent.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        agent,
+        "nvidia_smi",
+        lambda q: f"{use[0]}\n" if "utilization" in q else "4300\n",
+    )
+    monkeypatch.setattr(
+        agent,
+        "who_runs",
+        lambda pid, names=None: ("jfernandez", f"{pid} jfernandez: ./x"),
+    )
+    return clock
+
+
+def test_a_gpu_flat_out_with_no_code_session_is_told_once(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    use = [100]
+    clock = _gpu(agent, monkeypatch, use)
+    chat = _session()
+    running = {"spark-s7-lab": (7, True), "spark-s7-model": (7, True)}
+    for _ in range(30):
+        bot.watch_gpu([chat], running)
+        clock[0] += 60
+    assert bot.problems == []
+    bot.watch_gpu([chat], running)
+    assert [p["kind"] for p in bot.problems] == ["gpu"]
+    told = bot.problems[0]
+    assert "100%" in told["summary"] and "jfernandez" in told["summary"]
+    assert "4300 jfernandez: ./x" in told["detail"] and told["id"] == 7
+    # Once while it lasts; again only after it stopped and came back.
+    for _ in range(40):
+        clock[0] += 60
+        bot.watch_gpu([chat], running)
+    assert len(bot.problems) == 1
+    use[0] = 5
+    clock[0] += 60
+    bot.watch_gpu([chat], running)
+    assert bot.busy_since is None
+
+
+def test_a_busy_gpu_with_a_code_session_is_its_business(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    clock = _gpu(agent, monkeypatch, [100])
+    code = _session(mode="code", model=None)
+    for _ in range(40):
+        bot.watch_gpu([code], {"spark-s7-lab": (7, True)})
+        clock[0] += 60
+    assert bot.problems == []
+
+
+def test_who_runs_says_the_user_and_the_command(agent):
+    import os
+    import pwd
+
+    user, line = agent.who_runs(os.getpid())
+    assert user == pwd.getpwuid(os.getuid()).pw_name
+    assert line.startswith(f"{os.getpid()} {user}") and "python" in line

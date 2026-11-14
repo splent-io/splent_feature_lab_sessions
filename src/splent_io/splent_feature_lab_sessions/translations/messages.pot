@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-14 12:12+0000\n"
+"POT-Creation-Date: 2026-11-14 15:38+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,90 +17,96 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: src/splent_io/splent_feature_lab_sessions/__init__.py:38
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:50
 msgid "My space"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/__init__.py:41
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:53
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
 msgid "My sessions"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:51
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:63
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:3
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:38
+msgid "Incidents"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:52
 msgid "only http and https links"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:53
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:54
 msgid "links with credentials are not followed"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:57
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:58
 msgid "that address does not exist"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:59
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:60
 msgid "that address is not on the internet"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:161
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:263
 msgid "PDF files cannot be read here"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:175
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:277
 msgid "the PDF could not be read"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:178
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:280
 msgid "the PDF has no text (scanned pages?)"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:190
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:292
 msgid "the file is damaged"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:196
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:298
 msgid "the file is too large"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:205
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:307
 msgid "it is not a Word document"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:225
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:327
 msgid "it is not a PowerPoint presentation"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:244
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:346
 msgid "that kind of file cannot be read"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:247
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:349
 msgid "the file has no text"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:275
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:403
 msgid "too many redirects"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:278
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:406
 #, python-format
 msgid "the page answered %(status)s"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:287
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:415
 msgid "the page did not answer"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:296
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:424
 msgid "that link is not a page or a document"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:300
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:428
 msgid "the page has no text (it may need JavaScript)"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:320
+#: src/splent_io/splent_feature_lab_sessions/chat_tools.py:448
 msgid "the search did not answer"
 msgstr ""
 
@@ -108,22 +114,22 @@ msgstr ""
 msgid "Open session"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:140
+#: src/splent_io/splent_feature_lab_sessions/routes.py:146
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:147
+#: src/splent_io/splent_feature_lab_sessions/routes.py:153
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
 "session %(num)s once approved."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:218
+#: src/splent_io/splent_feature_lab_sessions/routes.py:222
 msgid "Nothing to search for."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:248
+#: src/splent_io/splent_feature_lab_sessions/routes.py:252
 msgid "No file."
 msgstr ""
 
@@ -146,6 +152,80 @@ msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_end_form.html:6
 msgid "The booking ends now. Your files are kept in storage/past-sessions/."
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:26
+msgid "Model failed"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:27
+msgid "Slow load"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:28
+msgid "Did not start"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:29
+msgid "Not saved"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:30
+msgid "Not rewritten"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:31
+msgid "Agent"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:32
+msgid "Mining"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:33
+msgid "GPU flat out"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:42
+msgid "Mark all as reviewed"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:51
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:21
+msgid "When"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:20
+msgid "Machine"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:53
+msgid "Type"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:54
+msgid "Person"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:55
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:73
+msgid "Model"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:56
+msgid "What happened"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:69
+msgid "Log"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:78
+msgid "None."
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:2
@@ -213,11 +293,6 @@ msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
 msgid "You"
-msgstr ""
-
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:73
-msgid "Model"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
@@ -329,16 +404,6 @@ msgstr ""
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:18
 msgid "Session"
-msgstr ""
-
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:20
-msgid "Machine"
-msgstr ""
-
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:21
-msgid "When"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
@@ -529,42 +594,3 @@ msgstr ""
 msgid "Starting the model…"
 msgstr ""
 
-
-msgid "Incidents"
-msgstr ""
-
-msgid "Model failed"
-msgstr ""
-
-msgid "Slow load"
-msgstr ""
-
-msgid "Did not start"
-msgstr ""
-
-msgid "Not saved"
-msgstr ""
-
-msgid "Not rewritten"
-msgstr ""
-
-msgid "Agent"
-msgstr ""
-
-msgid "Type"
-msgstr ""
-
-msgid "Person"
-msgstr ""
-
-msgid "What happened"
-msgstr ""
-
-msgid "Log"
-msgstr ""
-
-msgid "Mark all as reviewed"
-msgstr ""
-
-msgid "None."
-msgstr ""
