@@ -564,3 +564,85 @@ def test_the_chat_looks_like_a_chat(test_client):
     assert 'aria-label="Ir al último mensaje"' in html
     assert "durante %(s)s s" in html and '"Detener"' in html
     assert "Nuevo chat" in html and "Volver a la sesión" in html
+
+
+# -- what the chat can do besides talking ----------------------------------
+
+
+def test_the_chat_searches_only_where_there_is_a_search(test_client, monkeypatch):
+    from splent_io.splent_feature_lab_sessions import chat_tools
+
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    monkeypatch.setitem(test_client.application.config, "LAB_SESSIONS_SEARCH_URL", "")
+    assert 'id="lc-web"' not in test_client.get(f"/sessions/{rid}/chat").get_data(
+        as_text=True
+    )
+    url = f"/sessions/{rid}/chat/search"
+    assert test_client.post(url, json={"q": "x"}).status_code == 404
+
+    monkeypatch.setitem(
+        test_client.application.config, "LAB_SESSIONS_SEARCH_URL", "http://searxng:8080"
+    )
+    html = test_client.get(
+        f"/sessions/{rid}/chat", headers={"Accept-Language": "es"}
+    ).get_data(as_text=True)
+    assert 'id="lc-web"' in html and "Buscar en internet" in html
+    assert f'data-search="{url}"' in html
+    asked = []
+    monkeypatch.setattr(
+        chat_tools,
+        "search",
+        lambda base, q, lang: asked.append((base, q, lang)) or [{"url": "https://a/"}],
+    )
+    res = test_client.post(url, json={"q": "  qué   es  un Spark ", "lang": "es"})
+    assert res.get_json() == {
+        "query": "qué es un Spark",
+        "results": [{"url": "https://a/"}],
+    }
+    assert asked == [("http://searxng:8080", "qué es un Spark", "es")]
+    assert res.headers["Cache-Control"].startswith("no-store")
+    assert test_client.post(url, json={"q": "   "}).status_code == 400
+
+
+def test_the_chat_reads_documents_and_says_why_not(test_client, monkeypatch):
+    import io
+
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    url = f"/sessions/{rid}/chat/file"
+    assert test_client.post(url, data={}).status_code == 400
+    res = test_client.post(
+        url,
+        data={"file": (io.BytesIO(b"MZ"), "tool.exe")},
+        content_type="multipart/form-data",
+        headers={"Accept-Language": "es"},
+    )
+    assert res.status_code == 422
+    assert res.get_json() == {"error": "ese tipo de archivo no se puede leer"}
+    res = test_client.post(
+        f"/sessions/{rid}/chat/read",
+        json={"url": "http://10.200.0.11:8000/v1/models"},
+    )
+    assert res.status_code == 422 and res.get_json()["error"]
+
+
+def test_the_chat_tools_are_the_owners_while_the_booking_is_on(test_client):
+    ana = _user(test_client, "ana@us.es")
+    _user(test_client, "bea@us.es")
+    rid = _booking(test_client, ana)
+    old = _booking(test_client, ana, starts=-6, hours=1)
+    code = _booking(test_client, ana, mode="code", nodes="2")
+    paths = ("chat/read", "chat/file", "chat/search")
+    for path in paths:
+        assert test_client.post(f"/sessions/{rid}/{path}").status_code in (302, 401)
+    login(test_client, "bea@us.es", "test1234")
+    for path in paths:
+        assert test_client.post(f"/sessions/{rid}/{path}").status_code == 404
+    logout(test_client)
+    login(test_client, "ana@us.es", "test1234")
+    for path in paths:
+        assert test_client.post(f"/sessions/{old}/{path}").status_code == 410
+        assert test_client.post(f"/sessions/{code}/{path}").status_code == 404

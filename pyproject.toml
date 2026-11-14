@@ -11,6 +11,7 @@ license = "LGPL-3.0-or-later"
 license-files = ["COPYING", "COPYING.LESSER"]
 
 dependencies = [
+    "pypdf>=5,<7",
 ]
 
 [tool.setuptools]
@@ -43,7 +44,7 @@ description = "What a booking runs on its machine while it is on: the model behi
 archetype = "full"
 
 [tool.splent.contract.provides]
-routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
+routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/chat/file", "/sessions/<int:reservation_id>/chat/read", "/sessions/<int:reservation_id>/chat/search", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
 blueprints = ["lab_sessions_bp"]
 models     = ["CachedModel", "LabSession", "SavedSession", "SessionResume"]
 commands   = []

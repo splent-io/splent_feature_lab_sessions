@@ -179,10 +179,76 @@ def chat(reservation_id):
                 "lab_sessions/chat.html",
                 reservation=reservation,
                 api_key=api_key(reservation.id),
+                search=bool(current_app.config.get("LAB_SESSIONS_SEARCH_URL")),
                 **_helpers(),
             )
         )
     )
+
+
+def _chatting(reservation_id):
+    """The booking whose chat asked, if it is the signed-in person's, on
+    now and a model one; aborts otherwise."""
+    reservation, on = _mine_on_now(reservation_id)
+    if not on:
+        abort(410)
+    if reservation.mode != "model":
+        abort(404)
+    return reservation
+
+
+def _tool_error(error, status=422):
+    return _no_store(jsonify(error=str(error))), status
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>/chat/search", methods=["POST"])
+@login_required
+def chat_search(reservation_id):
+    from splent_io.splent_feature_lab_sessions import chat_tools
+
+    _chatting(reservation_id)
+    base = current_app.config.get("LAB_SESSIONS_SEARCH_URL") or ""
+    if not base:
+        abort(404)
+    body = request.get_json(silent=True) or {}
+    query = " ".join(str(body.get("q") or "").split())[:300]
+    if not query:
+        return _tool_error(_("Nothing to search for."), 400)
+    try:
+        results = chat_tools.search(base, query, str(body.get("lang") or "")[:10])
+    except chat_tools.ToolError as error:
+        return _tool_error(error, 502)
+    return _no_store(jsonify(query=query, results=results))
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>/chat/read", methods=["POST"])
+@login_required
+def chat_read(reservation_id):
+    from splent_io.splent_feature_lab_sessions import chat_tools
+
+    _chatting(reservation_id)
+    url = str((request.get_json(silent=True) or {}).get("url") or "").strip()[:2000]
+    try:
+        page = chat_tools.fetch(url, 30_000)
+    except chat_tools.ToolError as error:
+        return _tool_error(error)
+    return _no_store(jsonify(page))
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>/chat/file", methods=["POST"])
+@login_required
+def chat_file(reservation_id):
+    from splent_io.splent_feature_lab_sessions import chat_tools
+
+    _chatting(reservation_id)
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        return _tool_error(_("No file."), 400)
+    try:
+        text = chat_tools.file_text(upload.filename, upload.read())
+    except chat_tools.ToolError as error:
+        return _tool_error(error)
+    return _no_store(jsonify(name=upload.filename, text=text))
 
 
 @lab_sessions_bp.route("/sessions/blocked", methods=["GET"])

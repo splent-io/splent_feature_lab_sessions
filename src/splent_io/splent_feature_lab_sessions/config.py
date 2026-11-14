@@ -7,6 +7,9 @@ only, on a port derived from the booking (see ``ports``).
 
 LAB_SESSIONS_MACHINE_GB: the memory one machine gives a model server, the
 share vLLM is told to take is the booking's GB over this.
+
+LAB_SESSIONS_SEARCH_URL: a SearXNG with its JSON format on, which the
+chat's web search asks. Empty, the chat has no web search.
 """
 
 import os
@@ -19,5 +22,6 @@ def inject_config(app):
                 "LAB_SESSIONS_NODE_ADDRESSES", "10.200.0.11,10.200.0.12"
             ),
             "LAB_SESSIONS_MACHINE_GB": os.getenv("LAB_SESSIONS_MACHINE_GB", "128"),
+            "LAB_SESSIONS_SEARCH_URL": os.getenv("LAB_SESSIONS_SEARCH_URL", ""),
         }
     )
