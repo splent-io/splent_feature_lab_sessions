@@ -7,9 +7,12 @@ it posts to the portal how each session is doing and gets back the sessions
 that should be running on this machine. For each one it keeps two
 containers, labelled ``spark.session=<id>``:
 
-* ``spark-s<id>-model``: vLLM serving the booked model (model bookings
-  only), with the booking's API key, a share of the GPU memory matching the
-  booking, and the shared model cache /var/lib/spark-models.
+* ``spark-s<id>-model``: the booked model's server (model bookings only),
+  with the booking's API key and the shared model cache
+  /var/lib/spark-models: vLLM, with a share of the GPU memory matching the
+  booking, for ``org/model`` and ``org/model@branch``; llama.cpp's
+  llama-server for GGUF quantisations, ``org/repo-GGUF:QUANT``. Both
+  answer the same OpenAI API on the same port.
 * ``spark-s<id>-lab``: JupyterLab for the owner, as the owner's uid, at
   ``/console/<id>/``. ~/storage is the owner's folder in /almacen/home (it
   stays), ~/models-readonly the shared cache; the rest of the home lives
@@ -26,7 +29,8 @@ reached.
 Configuration: /etc/spark-agent.env (SPARK_AGENT_NODE, SPARK_AGENT_URL,
 SPARK_AGENT_TOKEN, shared with spark-agent) and /etc/spark-sessions.env
 (SPARK_SESSIONS_ADDRESS and, optionally, HF_TOKEN for gated models,
-SPARK_SESSIONS_MAX_MODEL_LEN, the images, SPARK_SESSIONS_TZ, default
+SPARK_SESSIONS_MAX_MODEL_LEN, the images (SPARK_SESSIONS_VLLM_IMAGE,
+SPARK_SESSIONS_LLAMA_IMAGE, SPARK_SESSIONS_LAB_IMAGE), SPARK_SESSIONS_TZ, default
 Europe/Madrid: the clock the containers show). Secrets reach the containers
 through 0600 env files, never through the command line.
 """
@@ -43,7 +47,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -61,9 +65,101 @@ PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
 # -- pure parts (tested) ----------------------------------------------------
 
 
+#: A booked model: ``org/model``, ``org/model@branch`` or
+#: ``org/repo-GGUF:QUANT`` (the portal checks it before it gets here).
+NAME = re.compile(
+    r"^(?P<repo>[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,95})"
+    r"(?::(?P<quant>[\w.-]{1,60})|@(?P<revision>[\w.-]{1,100}))?$"
+)
+SPLIT = re.compile(r"-(\d{5})-of-(\d{5})$", re.I)
+QUANT_AT_END = re.compile(r"(?:UD-)?(?:I?Q\d\w*|TQ\d\w*|MXFP4\w*|BF16|F16|F32)$", re.I)
+WEIGHTS = (".safetensors", ".bin", ".pt")
+
+
+def split_name(name):
+    """(repo, GGUF quantisation, branch) of a booked model; the last two
+    empty when it has none."""
+    m = NAME.match(name or "")
+    if not m:
+        return name or "", "", ""
+    return m["repo"], m["quant"] or "", m["revision"] or ""
+
+
+def repo_dir(repo, root=MODELS):
+    return os.path.join(root, "hub", "models--" + repo.replace("/", "--"))
+
+
+def snapshot_dir(repo, revision="", root=MODELS):
+    """The folder of a repo's download at ``revision`` (main by default):
+    what refs/ points at, else the first snapshot. None if there is none."""
+    base = repo_dir(repo, root)
+    try:
+        with open(os.path.join(base, "refs", revision or "main")) as fh:
+            commit = fh.read().strip()
+        if commit and os.path.isdir(os.path.join(base, "snapshots", commit)):
+            return os.path.join(base, "snapshots", commit)
+    except OSError:
+        pass
+    if revision:
+        return None
+    try:
+        snap = next(iter(sorted(os.listdir(os.path.join(base, "snapshots")))), None)
+    except OSError:
+        return None
+    return os.path.join(base, "snapshots", snap) if snap else None
+
+
+def files_in(folder):
+    """Every file under ``folder``, as paths relative to it."""
+    out = []
+    for top, _dirs, files in os.walk(folder or ""):
+        for f in files:
+            out.append(os.path.relpath(os.path.join(top, f), folder))
+    return sorted(out)
+
+
+def gguf_tag(path, repo):
+    """The quantisation a GGUF file of ``repo`` belongs to, as
+    ``llama-server -hf repo:TAG`` names it; None for what is not a model
+    file. The portal works it out the same way."""
+    file = path.replace(os.sep, "/").rsplit("/", 1)[-1]
+    if not file.lower().endswith(".gguf") or "mmproj" in file.lower():
+        return None
+    stem = SPLIT.sub("", file[:-5])
+    base = re.sub(r"[-_.]gguf$", "", repo.split("/", 1)[-1], flags=re.I)
+    if stem.lower().startswith(base.lower() + "-") and len(stem) > len(base) + 1:
+        return stem[len(base) + 1 :]
+    found = QUANT_AT_END.search(stem)
+    if found:
+        return found.group(0)
+    path = path.replace(os.sep, "/")
+    return path.rsplit("/", 2)[-2] if "/" in path else stem
+
+
+def gguf_files(folder, repo):
+    """{tag: [its files]} of the GGUF quantisations whose files are all
+    there (every part of a split one)."""
+    groups, parts = {}, {}
+    for rel in files_in(folder):
+        tag = gguf_tag(rel, repo)
+        if not tag:
+            continue
+        groups.setdefault(tag, []).append(rel)
+        split = SPLIT.search(rel[:-5])
+        parts[tag] = int(split.group(2)) if split else 1
+    return {
+        tag: files
+        for tag, files in groups.items()
+        if len(files) >= parts[tag]
+        and all(os.path.exists(os.path.join(folder, f)) for f in files)
+    }
+
+
 def cached_models(root=MODELS):
-    """The Hugging Face ids whose download is complete in the shared cache
-    (``models--org--name`` with a snapshot and no ``.incomplete`` blob)."""
+    """The models whose download is complete in the shared cache, named as
+    they are booked: ``org/model`` (a snapshot and no ``.incomplete``
+    blob), ``org/model@branch`` for other branches downloaded, and
+    ``org/repo:QUANT`` for each GGUF quantisation with all its files."""
     hub = os.path.join(root, "hub")
     try:
         entries = sorted(os.listdir(hub))
@@ -74,20 +170,35 @@ def cached_models(root=MODELS):
         if not entry.startswith("models--"):
             continue
         base = os.path.join(hub, entry)
+        repo = entry[len("models--") :].replace("--", "/", 1)
         try:
             if not os.listdir(os.path.join(base, "snapshots")):
                 continue
         except OSError:
             continue
         try:
-            if any(
+            busy = any(
                 n.endswith(".incomplete")
                 for n in os.listdir(os.path.join(base, "blobs"))
-            ):
-                continue
+            )
         except OSError:
-            pass
-        out.append(entry[len("models--") :].replace("--", "/", 1))
+            busy = False
+        snap = snapshot_dir(repo, "", root)
+        files = files_in(snap)
+        quants = gguf_files(snap, repo)
+        # A GGUF repo is booked by quantisation; one that also has other
+        # weights, by its name too.
+        if not busy and (not quants or any(f.endswith(WEIGHTS) for f in files)):
+            out.append(repo)
+        out.extend(f"{repo}:{tag}" for tag in sorted(quants))
+        try:
+            refs = sorted(os.listdir(os.path.join(base, "refs")))
+        except OSError:
+            refs = []
+        for ref in refs:
+            if ref != "main" and not busy and NAME.match(f"{repo}@{ref}"):
+                if snapshot_dir(repo, ref, root):
+                    out.append(f"{repo}@{ref}")
     return out[:500]
 
 
@@ -177,7 +288,8 @@ STEPS = (
     (
         "api",
         re.compile(
-            r"starting vllm api server|application startup|uvicorn running|available routes",
+            r"starting vllm api server|application startup|uvicorn running|available routes"
+            r"|listening on http|server is listening|: model loaded",
             re.I,
         ),
         95,
@@ -186,7 +298,9 @@ STEPS = (
     (
         "gpu",
         re.compile(
-            r"capturing cuda graphs|graph capturing|kv cache (memory|size)|autotun|kernel warmup",
+            r"capturing cuda graphs|graph capturing|kv cache (memory|size)|autotun|kernel warmup"
+            r"|llama_context:|llama_kv_cache|warming up the model|threadpool init"
+            r"|loaded multimodal model|n_slots =",
             re.I,
         ),
         72,
@@ -204,7 +318,8 @@ STEPS = (
     (
         "weights",
         re.compile(
-            r"checkpoint shards|checkpoint size|loading model from scratch|loading weights",
+            r"checkpoint shards|checkpoint size|loading model from scratch|loading weights"
+            r"|llama_model_loader|load_tensors|srv\s+load_model",
             re.I,
         ),
         8,
@@ -241,41 +356,93 @@ def startup_progress(log_text, elapsed, expected):
 
 
 def snapshot_gib(name, root=MODELS):
-    """The size of a downloaded model's weights in GiB (0 when not there)."""
-    base = os.path.join(root, "hub", "models--" + name.replace("/", "--"), "snapshots")
-    total = 0
-    try:
-        for snap in os.listdir(base):
-            folder = os.path.join(base, snap)
-            for file in os.listdir(folder):
-                if file.endswith((".safetensors", ".bin", ".pt")):
-                    try:
-                        total += os.stat(os.path.join(folder, file)).st_size
-                    except OSError:
-                        pass
-            break
-    except OSError:
+    """The size of a downloaded model's weights in GiB (0 when not there):
+    the files of its quantisation, for a GGUF one."""
+    repo, quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
+    if not snap:
         return 0.0
+    if quant:
+        found = {t.lower(): f for t, f in gguf_files(snap, repo).items()}
+        files = found.get(quant.lower(), [])
+    else:
+        files = [f for f in files_in(snap) if f.endswith(WEIGHTS)]
+    total = 0
+    for f in files:
+        try:
+            total += os.stat(os.path.join(snap, f)).st_size
+        except OSError:
+            pass
     return total / 2**30
 
 
 def serve_options(name, root=MODELS):
-    """Extra ``vllm serve`` options a downloaded model needs. Mistral's own
-    releases bring their tokenizer as tekken.json, which vLLM only reads in
-    mistral mode; their image processor fails on start, so those serve
-    text only."""
-    base = os.path.join(root, "hub", "models--" + name.replace("/", "--"), "snapshots")
+    """Extra ``vllm serve`` options a downloaded model needs.
+
+    Embedding models (sentence-transformers ones bring modules.json) are
+    served by the pooling runner: they answer /v1/embeddings, not chats.
+    Mistral's own releases bring their tokenizer as tekken.json, which vLLM
+    only reads in mistral mode; their image processor fails on start, so
+    those serve text only."""
+    repo, _quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
     try:
-        snap = next(iter(sorted(os.listdir(base))), None)
-        files = set(os.listdir(os.path.join(base, snap))) if snap else set()
+        files = set(os.listdir(snap)) if snap else set()
     except OSError:
         return []
+    if "modules.json" in files:
+        return ["--runner", "pooling"]
     if "tekken.json" not in files:
         return []
     options = ["--tokenizer-mode", "mistral"]
     if "processor_config.json" in files:
         options += ["--limit-mm-per-prompt", '{"image": 0}']
     return options
+
+
+def model_command(session, max_len, root=MODELS):
+    """(which image, the arguments after it) of a session's model server.
+
+    GGUF goes to llama-server (the image's entrypoint), which downloads into
+    the same Hugging Face cache and takes the key from LLAMA_API_KEY; every
+    layer on the GPU, the template of the model (--jinja) so that thinking
+    comes back as reasoning_content, as vLLM's does. The rest goes to
+    vLLM, on the branch booked when there is one."""
+    name = session["model"]
+    repo, quant, revision = split_name(name)
+    if quant:
+        args = [
+            "-hf",
+            f"{repo}:{quant}",
+            "--alias",
+            name,
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8000",
+            "--jinja",
+            "-ngl",
+            "999",
+            "-c",
+            str(max_len),
+        ]
+        if "embed" in name.lower():
+            args.append("--embeddings")
+        return "llama", args
+    args = [
+        "vllm",
+        "serve",
+        repo,
+        "--served-model-name",
+        name,
+        "--gpu-memory-utilization",
+        str(session["gpu_share"]),
+        "--max-model-len",
+        str(max_len),
+    ]
+    if revision:
+        args += ["--revision", revision, "--tokenizer-revision", revision]
+    return "vllm", args + serve_options(name, root)
 
 
 def expected_start(name, learned, root=MODELS):
@@ -535,6 +702,9 @@ class Agent:
         self.vllm_image = env.get(
             "SPARK_SESSIONS_VLLM_IMAGE", "nvcr.io/nvidia/vllm:26.09-py3"
         )
+        self.llama_image = env.get(
+            "SPARK_SESSIONS_LLAMA_IMAGE", "ghcr.io/ggml-org/llama.cpp:server-cuda"
+        )
         self.lab_image = env.get(
             "SPARK_SESSIONS_LAB_IMAGE", "nvcr.io/nvidia/pytorch:26.09-py3"
         )
@@ -614,14 +784,21 @@ class Agent:
         ]
         if name.endswith("-model"):
             env_file = os.path.join(folder, "model.env")
-            write_env(
-                env_file,
-                {
-                    "VLLM_API_KEY": session["api_key"],
-                    "HF_TOKEN": self.hf_token,
-                    "TZ": self.tz,
-                },
-            )
+            kind, command = model_command(session, self.max_len)
+            secrets = {"HF_TOKEN": self.hf_token, "TZ": self.tz}
+            if kind == "llama":
+                # The image's CUDA compiles its kernels for the GB10 on the
+                # first request (half a minute); kept on the shared disk, the
+                # next servers find them done.
+                secrets.update(
+                    LLAMA_API_KEY=session["api_key"],
+                    HF_HOME="/root/.cache/huggingface",
+                    CUDA_CACHE_PATH="/root/.cache/huggingface/cuda-cache",
+                    CUDA_CACHE_MAXSIZE="4294967296",
+                )
+            else:
+                secrets["VLLM_API_KEY"] = session["api_key"]
+            write_env(env_file, secrets)
             args = (
                 common
                 + [
@@ -634,18 +811,9 @@ class Agent:
                     f"{MODELS}:/root/.cache/huggingface",
                     "-p",
                     f"{self.address}:{int(session['model_port'])}:8000",
-                    self.vllm_image,
-                    "vllm",
-                    "serve",
-                    session["model"],
-                    "--served-model-name",
-                    session["model"],
-                    "--gpu-memory-utilization",
-                    str(session["gpu_share"]),
-                    "--max-model-len",
-                    str(self.max_len),
+                    self.llama_image if kind == "llama" else self.vllm_image,
                 ]
-                + serve_options(session["model"])
+                + command
             )
         else:
             user = session["user"]

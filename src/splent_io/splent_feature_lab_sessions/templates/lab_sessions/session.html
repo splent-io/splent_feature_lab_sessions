@@ -56,7 +56,7 @@
     {% endif %}
     <div class="ls-actions">
       <a class="btn btn-primary{% if state.console != 'ready' %} disabled{% endif %}" data-ls-open="console" href="/console/{{ reservation.id }}/lab" target="_blank" rel="noopener">{{ _('Open JupyterLab') }}</a>
-      {% if reservation.mode == 'model' %}
+      {% if reservation.mode == 'model' and not is_embedding(reservation.model) %}
       <a class="btn btn-outline-primary{% if state.model != 'ready' %} disabled{% endif %}" data-ls-open="model" href="{{ url_for('lab_sessions.chat', reservation_id=reservation.id) }}">{{ _('Chat with the model') }}</a>
       {% endif %}
       {% set r = reservation %}{% set back = url_for('lab_sessions.mine') %}{% set small = false %}
@@ -71,6 +71,20 @@
     <div class="ls-field"><label>{{ _('Base URL') }}</label><code>{{ base_url }}</code></div>
     <div class="ls-field"><label>{{ _('Key') }}</label><code>{{ api_key }}</code></div>
     <div class="ls-field"><label>{{ _('Model') }}</label><code>{{ reservation.model }}</code></div>
+{% if is_embedding(reservation.model) %}
+<pre class="ls-example">curl {{ base_url }}/embeddings \
+  -H "Authorization: Bearer {{ api_key }}" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "{{ reservation.model }}", "input": ["Hola", "Buenos días"]}'</pre>
+<pre class="ls-example">from openai import OpenAI
+
+client = OpenAI(base_url="{{ base_url }}", api_key="{{ api_key }}")
+result = client.embeddings.create(
+    model="{{ reservation.model }}",
+    input=["Hola", "Buenos días"],
+)
+print(len(result.data[0].embedding))</pre>
+{% else %}
 <pre class="ls-example">curl {{ base_url }}/chat/completions \
   -H "Authorization: Bearer {{ api_key }}" \
   -H "Content-Type: application/json" \
@@ -83,6 +97,7 @@ reply = client.chat.completions.create(
     messages=[{"role": "user", "content": "Hola"}],
 )
 print(reply.choices[0].message.content)</pre>
+{% endif %}
   </div>
   {% endif %}
 

@@ -45,7 +45,11 @@ API_KEY = re.compile(r"^sk-spark-(\d{1,10})-([0-9a-f]{40})$")
 CONSOLE_PATH = re.compile(r"^/console/(\d{1,10})(?:/|$)")
 
 
-HF_NAME = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,95}$")
+#: A model as the machines name it: org/model, org/model@branch or
+#: org/repo-GGUF:QUANT.
+HF_NAME = re.compile(
+    r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,95}(?::[\w.-]{1,60}|@[\w.-]{1,100})?$"
+)
 
 
 def record_cache(node: int, names) -> None:
@@ -68,8 +72,9 @@ def record_cache(node: int, names) -> None:
     db.session.commit()
 
 
-def cached_by_node() -> dict[str, list[int]]:
-    """Each downloaded model (lowercase id) and the machines that have it."""
+def cached_by_node(lower: bool = True) -> dict[str, list[int]]:
+    """Each downloaded model (lowercase id, unless ``lower`` is off) and the
+    machines that have it."""
     out = {}
     try:
         rows = CachedModel.query.order_by(CachedModel.node).all()
@@ -77,13 +82,14 @@ def cached_by_node() -> dict[str, list[int]]:
         db.session.rollback()
         return {}
     for row in rows:
-        out.setdefault(row.name.lower(), []).append(row.node)
+        out.setdefault(row.name.lower() if lower else row.name, []).append(row.node)
     return out
 
 
 def cached_names() -> dict[str, list[int]]:
-    """For reservations: the models the machines have downloaded, and where."""
-    return cached_by_node()
+    """For reservations: the models the machines have downloaded, spelt as
+    they are, and where."""
+    return cached_by_node(lower=False)
 
 
 def saved_folder(reservation_id: int) -> str:
@@ -147,6 +153,13 @@ def _bounded(value, low: int, high: int):
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def is_embedding(model: str | None) -> bool:
+    """Whether a model turns text into vectors (it answers /v1/embeddings,
+    there is nothing to chat with). Goes by the name, as embedding models
+    are called: Qwen3-Embedding, nomic-embed-text, e5-embed..."""
+    return "embed" in (model or "").lower()
 
 
 def ports(reservation_id: int) -> tuple[int, int]:

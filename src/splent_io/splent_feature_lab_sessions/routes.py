@@ -23,6 +23,7 @@ from splent_framework.services.service_locator import service_proxy
 from splent_io.splent_feature_lab_sessions import lab_sessions_bp
 from splent_io.splent_feature_lab_sessions.services import (
     api_key,
+    is_embedding,
     record_cache,
     resumed_from,
     saved_folder,
@@ -45,6 +46,7 @@ def _helpers():
         "pretty_range": timeutil.pretty_range,
         "nodes_label": nodes_label,
         "action_form": ActionForm(),
+        "is_embedding": is_embedding,
     }
 
 
@@ -169,7 +171,7 @@ def chat(reservation_id):
         return render_template(
             "lab_sessions/over.html", reservation=reservation, **_helpers()
         ), 410
-    if reservation.mode != "model":
+    if reservation.mode != "model" or is_embedding(reservation.model):
         return redirect(url_for("lab_sessions.session", reservation_id=reservation.id))
     return _no_store(
         make_response(

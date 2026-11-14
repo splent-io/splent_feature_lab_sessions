@@ -349,6 +349,23 @@ def test_code_bookings_have_no_chat(test_client):
     )
 
 
+def test_embedding_models_show_the_embeddings_api_and_no_chat(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    with test_client.application.app_context():
+        db.session.get(Reservation, rid).model = "Qwen/Qwen3-Embedding-8B"
+        db.session.commit()
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "/embeddings" in html and "client.embeddings.create" in html
+    assert f"/sessions/{rid}/chat" not in html and "/chat/completions" not in html
+    assert (
+        test_client.get(f"/sessions/{rid}/chat")
+        .headers["Location"]
+        .endswith(f"/sessions/{rid}")
+    )
+
+
 def test_a_refused_console_goes_back_to_where_it_makes_sense(test_client):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana, mode="code")
@@ -435,6 +452,17 @@ def test_the_agents_say_which_models_they_have_downloaded(test_client):
     test_client.post("/sessions/api/node/2", json={"sessions": []}, headers=headers)
     with test_client.application.app_context():
         assert cached_where() == {"qwen/qwen3-8b": [2], "openai/gpt-oss-20b": [1]}
+    # GGUF quantisations and branches keep their names; the spelling too.
+    report(1, ["acme/Next-GGUF:UD-IQ4_XS", "acme/model@v2", "acme/x:", "a/b@c/d"])
+    with test_client.application.app_context():
+        from splent_io.splent_feature_reservations.registry import cached_spelling
+
+        assert cached_by_node()["acme/next-gguf:ud-iq4_xs"] == [1]
+        assert cached_by_node()["acme/model@v2"] == [1]
+        assert "acme/x:" not in cached_by_node()
+        assert (
+            cached_spelling()["acme/next-gguf:ud-iq4_xs"] == "acme/Next-GGUF:UD-IQ4_XS"
+        )
 
 
 def _kept(client, node, ids):

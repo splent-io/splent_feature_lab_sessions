@@ -325,3 +325,161 @@ def test_mistral_tokenizers_are_read_in_mistral_mode(agent, tmp_path):
     ]
     assert agent.serve_options("Qwen/Qwen3-8B", root) == []
     assert agent.serve_options("nobody/nothing", root) == []
+
+
+def test_embedding_models_are_served_by_the_pooling_runner(agent, tmp_path):
+    snap = tmp_path / "hub" / "models--Qwen--Qwen3-Embedding-8B" / "snapshots" / "a"
+    snap.mkdir(parents=True)
+    for f in ("config.json", "modules.json", "tokenizer.json"):
+        (snap / f).write_text("{}")
+    assert agent.serve_options("Qwen/Qwen3-Embedding-8B", str(tmp_path)) == [
+        "--runner",
+        "pooling",
+    ]
+
+
+def _snapshot(tmp_path, repo, files, commit="a", ref="main"):
+    base = tmp_path / "hub" / ("models--" + repo.replace("/", "--"))
+    snap = base / "snapshots" / commit
+    for f in files:
+        (snap / f).parent.mkdir(parents=True, exist_ok=True)
+        (snap / f).write_bytes(b"x" * 1024)
+    (base / "refs").mkdir(parents=True, exist_ok=True)
+    (base / "refs" / ref).write_text(commit)
+    (base / "blobs").mkdir(exist_ok=True)
+    return snap
+
+
+def test_names_split_into_repo_quantisation_and_branch(agent):
+    assert agent.split_name("Qwen/Qwen3-8B") == ("Qwen/Qwen3-8B", "", "")
+    assert agent.split_name("acme/Next-GGUF:UD-IQ4_XS") == (
+        "acme/Next-GGUF",
+        "UD-IQ4_XS",
+        "",
+    )
+    assert agent.split_name("acme/model@v2") == ("acme/model", "", "v2")
+
+
+@pytest.mark.parametrize(
+    "path, tag",
+    [
+        ("UD-IQ4_XS/Next-UD-IQ4_XS-00001-of-00003.gguf", "UD-IQ4_XS"),
+        ("Next-Q4_K_M.gguf", "Q4_K_M"),
+        ("model-q8_0.gguf", "q8_0"),
+        ("BF16/whatever-00002-of-00002.gguf", "BF16"),
+        ("mmproj-F16.gguf", None),
+        ("config.json", None),
+    ],
+)
+def test_gguf_files_are_named_by_their_quantisation(agent, path, tag):
+    assert agent.gguf_tag(path, "acme/Next-GGUF") == tag
+
+
+def test_gguf_quantisations_are_cached_when_all_their_parts_are(agent, tmp_path):
+    _snapshot(
+        tmp_path,
+        "acme/Next-GGUF",
+        [
+            "Next-Q4_K_M.gguf",
+            "UD-IQ4_XS/Next-UD-IQ4_XS-00001-of-00002.gguf",
+            "UD-IQ4_XS/Next-UD-IQ4_XS-00002-of-00002.gguf",
+            "Q8_0/Next-Q8_0-00001-of-00003.gguf",
+            "mmproj-F16.gguf",
+            "README.md",
+        ],
+    )
+    assert agent.cached_models(str(tmp_path)) == [
+        "acme/Next-GGUF:Q4_K_M",
+        "acme/Next-GGUF:UD-IQ4_XS",
+    ]
+    assert agent.snapshot_gib("acme/Next-GGUF:UD-IQ4_XS", str(tmp_path)) == (
+        2048 / 2**30
+    )
+    assert agent.snapshot_gib("acme/Next-GGUF:Q8_0", str(tmp_path)) == 0
+
+
+def test_other_branches_are_cached_by_name(agent, tmp_path):
+    _snapshot(tmp_path, "acme/model", ["model.safetensors"])
+    _snapshot(
+        tmp_path, "acme/model", ["model.safetensors", "more.safetensors"], "b", "v2"
+    )
+    root = str(tmp_path)
+    assert agent.cached_models(root) == ["acme/model", "acme/model@v2"]
+    assert agent.snapshot_gib("acme/model", root) == 1024 / 2**30
+    assert agent.snapshot_gib("acme/model@v2", root) == 2048 / 2**30
+    assert agent.snapshot_gib("acme/model@v3", root) == 0
+
+
+def _command(agent, monkeypatch, tmp_path, model):
+    """The docker command that starts a model session, and its env file."""
+    seen = []
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "almacen"))
+    monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
+    monkeypatch.setattr(agent.os, "chown", lambda *a: None)
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: seen.append(a) or (0, ""))
+    bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1"})
+    bot.start("spark-s7-model", _session(model=model))
+    run = next(list(call) for call in seen if call and call[0] == "run")
+    lines = (tmp_path / "7" / "model.env").read_text().splitlines()
+    return run, dict(line.split("=", 1) for line in lines)
+
+
+def test_gguf_is_served_by_llama_cpp(agent, monkeypatch, tmp_path):
+    args, env = _command(agent, monkeypatch, tmp_path, "acme/Next-GGUF:UD-IQ4_XS")
+    image = args.index("ghcr.io/ggml-org/llama.cpp:server-cuda")
+    assert args[image + 1 : image + 5] == [
+        "-hf",
+        "acme/Next-GGUF:UD-IQ4_XS",
+        "--alias",
+        "acme/Next-GGUF:UD-IQ4_XS",
+    ]
+    assert "--jinja" in args and "--embeddings" not in args
+    assert "nvidia.com/gpu=all" in args
+    assert env["LLAMA_API_KEY"] == "sk-spark-7-x"
+    assert env["HF_HOME"] == "/root/.cache/huggingface"
+    assert env["CUDA_CACHE_PATH"].startswith("/root/.cache/huggingface/")
+    assert "VLLM_API_KEY" not in env
+
+
+def test_gguf_embeddings_answer_embeddings(agent, monkeypatch, tmp_path):
+    args, _env = _command(agent, monkeypatch, tmp_path, "acme/Embed-GGUF:Q8_0")
+    assert "--embeddings" in args
+
+
+def test_a_branch_is_served_by_vllm_at_that_branch(agent, monkeypatch, tmp_path):
+    args, env = _command(agent, monkeypatch, tmp_path, "acme/model@v2")
+    serve = args.index("serve")
+    assert args[serve + 1 : serve + 4] == [
+        "acme/model",
+        "--served-model-name",
+        "acme/model@v2",
+    ]
+    assert args[args.index("--revision") + 1] == "v2"
+    assert args[args.index("--tokenizer-revision") + 1] == "v2"
+    assert env["VLLM_API_KEY"] == "sk-spark-7-x"
+
+
+def test_a_plain_model_is_served_as_before(agent, monkeypatch, tmp_path):
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
+    assert args[args.index("serve") + 1] == "Qwen/Qwen3-8B"
+    assert "--revision" not in args
+
+
+def test_llama_cpp_logs_count_as_steps(agent):
+    log = (
+        "llama_model_loader: loaded meta data with 40 key-value pairs\n"
+        "load_tensors: offloaded 49/49 layers to GPU\n"
+    )
+    assert agent.startup_progress(log, 0, 180)[1] == "weights"
+    log += "llama_context: n_ctx = 32768\n"
+    assert agent.startup_progress(log, 0, 180)[1] == "gpu"
+    log += "main: server is listening on http://0.0.0.0:8000\n"
+    assert agent.startup_progress(log, 0, 180)[1] == "api"
+    # What the image of November 2026 writes.
+    log = "0.09.695 I srv    load_model: loading model 'acme/Next-GGUF:Q4'\n"
+    assert agent.startup_progress(log, 0, 180)[1] == "weights"
+    log += "1.12.448 I cmn          init: llama threadpool init, n_threads = 20\n"
+    assert agent.startup_progress(log, 0, 180)[1] == "gpu"
+    log += "1.45.727 I srv  server_run_i: model loaded\n"
+    assert agent.startup_progress(log, 0, 180)[1] == "api"
