@@ -595,6 +595,7 @@ class LabSessionService(BaseService):
             address = node_address(reservation.node_list[0])
             if address is None:
                 return 403, None, None
+            self.mark_used(reservation.id)
             return (
                 200,
                 f"{address}:{ports(reservation.id)[1]}",
@@ -614,6 +615,7 @@ class LabSessionService(BaseService):
             address = node_address(reservation.node_list[0])
             if address is None:
                 return 403, None, None
+            self.mark_used(reservation.id)
             return (
                 200,
                 f"{address}:{ports(reservation.id)[0]}",
@@ -627,6 +629,123 @@ class LabSessionService(BaseService):
             if r.id == reservation_id:
                 return r
         return None
+
+    # -- telling the owner -------------------------------------------------
+
+    def notify(self, node: int, now=None) -> list[tuple[str, int]]:
+        """Tell the owners of the bookings on ``node`` what they should know:
+        that what they booked is ready, and that it is about to end. Each is
+        told once (once per end, for the ending), whatever the number of
+        portal workers. Returns what was told, as (what, booking id)."""
+        from splent_io.splent_feature_reservations.models import MODE_MODEL
+
+        now = now or utcnow()
+        warn = timedelta(
+            minutes=int(
+                current_app.config.get("RESERVATIONS_EXTEND_WARN_MINUTES", 15) or 0
+            )
+        )
+        told = []
+        on = [
+            r
+            for r in self.on_now(now)
+            if r.node_list and r.node_list[0] == node and r.user is not None
+        ]
+        for r in on:
+            row = db.session.get(LabSession, r.id)
+            if row is None:
+                continue
+            fresh = (now - row.updated_at).total_seconds() < 60
+            ready = (
+                row.model_state == READY
+                if r.mode == MODE_MODEL
+                else row.console_state == READY
+            )
+            if (
+                fresh
+                and ready
+                and row.ready_told_at is None
+                and _claim(r.id, LabSession.ready_told_at.is_(None), ready_told_at=now)
+            ):
+                _announce("session_ready", reservation=r)
+                told.append(("ready", r.id))
+            left = r.end - now
+            if (
+                warn
+                and timedelta(0) < left <= warn
+                and r.end - r.start >= 2 * warn
+                and row.ending_told_for != r.end
+                and _claim(
+                    r.id,
+                    db.or_(
+                        LabSession.ending_told_for.is_(None),
+                        LabSession.ending_told_for != r.end,
+                    ),
+                    ending_told_for=r.end,
+                )
+            ):
+                _announce(
+                    "session_ending",
+                    reservation=r,
+                    minutes=max(1, round(left.total_seconds() / 60)),
+                    options=_extensions(r),
+                )
+                told.append(("ending", r.id))
+        return told
+
+    def mark_used(self, reservation_id: int) -> None:
+        """Note that the owner of ``reservation_id`` went in, the first time."""
+        if reservation_id in _USED:
+            return
+        try:
+            LabSession.query.filter(
+                LabSession.reservation_id == reservation_id,
+                LabSession.used_at.is_(None),
+            ).update({"used_at": utcnow()}, synchronize_session=False)
+            db.session.commit()
+            _USED.add(reservation_id)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(
+                "could not note session %s used", reservation_id
+            )
+
+
+#: Bookings this worker already noted as used: the gate is asked for every
+#: request, the database only once.
+_USED: set[int] = set()
+
+
+def _claim(reservation_id: int, unclaimed, **values) -> bool:
+    """Set ``values`` on the session of ``reservation_id`` if ``unclaimed``
+    still holds. Only one worker wins; True for it."""
+    won = LabSession.query.filter(
+        LabSession.reservation_id == reservation_id, unclaimed
+    ).update(values, synchronize_session=False)
+    db.session.commit()
+    return won == 1
+
+
+def _extensions(r) -> list[tuple[int, datetime]]:
+    """What ``r`` can still be extended by, each step with its new end."""
+    from splent_framework.services.service_locator import service_proxy
+
+    try:
+        steps = service_proxy("ReservationService").extension_options(r, r.user)
+    except Exception:
+        current_app.logger.exception("extension options of %s", r.id)
+        return []
+    return [(step, r.end + timedelta(minutes=step)) for step in steps]
+
+
+def _announce(name: str, **kwargs) -> None:
+    """Send signal ``name``; a receiver that fails changes nothing here."""
+    from splent_io.splent_feature_lab_sessions import signals
+
+    try:
+        getattr(signals, name).send(current_app._get_current_object(), **kwargs)
+    except Exception:
+        current_app.logger.exception("%s receiver failed", name)
 
 
 __all__ = [

@@ -35,6 +35,12 @@ class LabSession(db.Model):
     progress = db.Column(db.SmallInteger, nullable=True)
     eta = db.Column(db.Integer, nullable=True)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    #: When its owner was told it is ready, and for which end they were told
+    #: it is about to finish (an extended booking is told again).
+    ready_told_at = db.Column(db.DateTime, nullable=True)
+    ending_told_for = db.Column(db.DateTime, nullable=True)
+    #: The first time its owner went in (console, API or chat).
+    used_at = db.Column(db.DateTime, nullable=True)
 
     reservation = db.relationship("Reservation")
 

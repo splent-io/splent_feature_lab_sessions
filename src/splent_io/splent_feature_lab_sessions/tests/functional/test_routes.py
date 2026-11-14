@@ -927,3 +927,119 @@ def test_old_incidents_go_away(test_client):
     _problems(test_client, 1, [{"kind": "agent", "summary": "new"}])
     with test_client.application.app_context():
         assert [r.summary for r in LabIncident.query.all()] == ["new"]
+
+
+# -- telling the owner ------------------------------------------------------
+
+
+def _listening(app):
+    """What session-ready and session-ending said, as they say it."""
+    from splent_io.splent_feature_lab_sessions import services, signals
+
+    services._USED.clear()
+    heard = []
+
+    def ready(sender, reservation, **kwargs):
+        heard.append(("ready", reservation.id))
+
+    def ending(sender, reservation, minutes, options, **kwargs):
+        heard.append(("ending", reservation.id, minutes, [s for s, _ in options]))
+
+    signals.session_ready.connect(ready, app)
+    signals.session_ending.connect(ending, app)
+    return heard, lambda: (
+        signals.session_ready.disconnect(ready, app),
+        signals.session_ending.disconnect(ending, app),
+    )
+
+
+def test_the_owner_is_told_once_when_the_session_is_ready(test_client):
+    owner = _user(test_client, "ready@us.es")
+    rid = _booking(test_client, owner)
+    heard, stop = _listening(test_client.application)
+    try:
+        _ready(test_client, rid, model="starting", console="ready")
+        assert heard == []  # the console alone is not a model booking ready
+        _ready(test_client, rid)
+        _ready(test_client, rid)
+    finally:
+        stop()
+    assert heard == [("ready", rid)]
+
+
+def test_a_code_booking_is_ready_with_its_console(test_client):
+    owner = _user(test_client, "code@us.es")
+    rid = _booking(test_client, owner, mode="code")
+    heard, stop = _listening(test_client.application)
+    try:
+        _agent(test_client, 1, [{"id": rid, "console": "ready"}])
+    finally:
+        stop()
+    assert heard == [("ready", rid)]
+
+
+def test_the_owner_is_told_before_the_end_once_per_end(test_client):
+    owner = _user(test_client, "ending@us.es")
+    rid = _booking(test_client, owner, starts=-2, hours=2.2)  # 12 minutes left
+    heard, stop = _listening(test_client.application)
+    try:
+        _ready(test_client, rid)
+        _ready(test_client, rid)
+        with test_client.application.app_context():
+            r = db.session.get(Reservation, rid)
+            r.end += timedelta(minutes=30)  # extended: 42 minutes left
+            db.session.commit()
+        _ready(test_client, rid)
+        with test_client.application.app_context():
+            r = db.session.get(Reservation, rid)
+            r.end -= timedelta(minutes=29)  # 13 minutes left, a new end
+            db.session.commit()
+        _ready(test_client, rid)
+    finally:
+        stop()
+    endings = [h for h in heard if h[0] == "ending"]
+    assert [h[:3] for h in endings] == [("ending", rid, 12), ("ending", rid, 13)]
+    assert endings[0][3] == [30, 60, 120]  # nothing after it
+
+
+def test_the_ending_mail_offers_only_what_is_free(test_client):
+    owner = _user(test_client, "full@us.es")
+    other = _user(test_client, "next@us.es")
+    rid = _booking(test_client, owner, starts=-2, hours=2.2, gb=80)
+    _booking(test_client, other, starts=0.2 + 45 / 60, hours=2, gb=80)
+    heard, stop = _listening(test_client.application)
+    try:
+        _ready(test_client, rid)
+    finally:
+        stop()
+    assert [h for h in heard if h[0] == "ending"] == [("ending", rid, 12, [30])]
+
+
+def test_short_bookings_are_not_told_they_end(test_client):
+    owner = _user(test_client, "short@us.es")
+    rid = _booking(test_client, owner, starts=-0.25, hours=0.45)  # 30 minutes
+    heard, stop = _listening(test_client.application)
+    try:
+        _ready(test_client, rid)
+    finally:
+        stop()
+    assert heard == [("ready", rid)]
+
+
+def test_going_in_is_noted_once(test_client):
+    from splent_io.splent_feature_lab_sessions.models import LabSession
+
+    owner = _user(test_client, "used@us.es")
+    rid = _booking(test_client, owner)
+    heard, stop = _listening(test_client.application)
+    stop()
+    _ready(test_client, rid)
+    with test_client.application.app_context():
+        assert db.session.get(LabSession, rid).used_at is None
+    assert _gate(test_client, "/v1/models", f"Bearer {api_key(rid)}").status_code == 200
+    with test_client.application.app_context():
+        first = db.session.get(LabSession, rid).used_at
+    assert first is not None
+    _gate(test_client, "/v1/models", f"Bearer {api_key(rid)}")
+    with test_client.application.app_context():
+        assert db.session.get(LabSession, rid).used_at == first

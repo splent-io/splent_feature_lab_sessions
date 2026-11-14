@@ -17,6 +17,7 @@ from flask import (
 )
 from flask_babel import gettext as _
 from flask_login import current_user, login_required
+from splent_framework.db import db
 from splent_framework.decorators.decorators import role_required
 from splent_framework.managers.csrf_manager import exempt
 from splent_framework.roles import ADMIN_ROLES
@@ -333,6 +334,11 @@ def agent(node):
         sessions.record(
             node, payload.get("sessions") if isinstance(payload, dict) else None
         )
+        try:
+            sessions.notify(node)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception("could not tell the owners on %s", node)
         if isinstance(payload, dict) and "cached" in payload:
             record_cache(node, payload.get("cached"))
         if isinstance(payload, dict) and "start_times" in payload:
