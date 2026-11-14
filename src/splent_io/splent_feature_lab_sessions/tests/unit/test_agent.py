@@ -235,3 +235,59 @@ def test_the_zone_can_be_changed(agent, monkeypatch, tmp_path):
         agent, monkeypatch, tmp_path, "spark-s7-lab", {"SPARK_SESSIONS_TZ": "UTC"}
     )
     assert env["TZ"] == "UTC"
+
+
+BOOT = "(APIServer pid=1) INFO 11-14 01:49:05 [model.py:684] Resolved architecture: Qwen2ForCausalLM\n"
+WEIGHTS = (
+    BOOT
+    + "(EngineCore pid=332) INFO 11-14 01:49:18 [weight_utils.py:863] Checkpoint size: 14.19 GiB.\n"
+    + "Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]\r"
+)
+GRAPHS = (
+    WEIGHTS
+    + "\n(EngineCore pid=332) INFO 11-14 01:50:52 [monitor.py:53] torch.compile took 7.98 s in total\n"
+    + "Capturing CUDA graphs (PIECEWISE):  33%|###  | 17/51 [00:37<02:51,  5.05s/it]\r"
+)
+
+
+def test_the_start_goes_by_the_step_the_log_is_in(agent):
+    assert agent.startup_progress(BOOT, 0, 180) == (0, "boot")
+    # A single shard says nothing: the time gone does, within the step.
+    assert agent.startup_progress(WEIGHTS, 0, 180) == (8, "weights")
+    assert agent.startup_progress(WEIGHTS, 54, 180) == (30, "weights")
+    assert agent.startup_progress(WEIGHTS, 999, 180) == (60, "weights")
+    # The graphs count themselves: 17 of 51 is a third of their step.
+    assert agent.startup_progress(GRAPHS, 0, 180) == (79, "gpu")
+
+
+def test_several_shards_count_themselves(agent):
+    log = (
+        BOOT
+        + "Loading safetensors checkpoint shards:  50% Completed | 2/4 [00:10<00:10]\r"
+    )
+    assert agent.startup_progress(log, 0, 600) == (34, "weights")
+
+
+def test_the_start_never_says_done(agent):
+    log = (
+        GRAPHS
+        + "\n(APIServer pid=1) INFO Starting vLLM API server 0 on http://0.0.0.0:8000\n"
+    )
+    assert agent.startup_progress(log, 9999, 180) == (99, "api")
+
+
+def test_a_start_is_expected_to_take_what_it_took_last_time(agent, tmp_path):
+    snap = tmp_path / "hub" / "models--acme--m" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    (snap / "model.safetensors").write_bytes(b"\0" * 2**20)
+    assert agent.expected_start("acme/m", {}, str(tmp_path)) == pytest.approx(
+        60 + 7 / 1024
+    )
+    assert agent.expected_start("acme/m", {"acme/m": 170}, str(tmp_path)) == 170
+    assert agent.expected_start("acme/none", {}, str(tmp_path)) == 60
+
+
+def test_docker_start_times(agent):
+    assert agent.parse_started("2026-11-14T01:48:45.123456789Z\n").hour == 1
+    assert agent.parse_started("0001-01-01T00:00:00Z") is None
+    assert agent.parse_started("Error: No such object") is None

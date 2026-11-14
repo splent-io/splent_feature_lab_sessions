@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-13 23:53+0000\n"
+"POT-Creation-Date: 2026-11-14 00:55+0000\n"
 "PO-Revision-Date: 2026-11-13 20:09+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: es\n"
@@ -54,7 +54,7 @@ msgstr "Tu sesión está en marcha hasta las %(time)s"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/_chip.html:10
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:3
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:31
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:35
 msgid "Your session"
 msgstr "Tu sesión"
 
@@ -90,7 +90,7 @@ msgid "Chat"
 msgstr "Chat"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:27
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:32
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
 #, python-format
 msgid "until %(time)s"
 msgstr "hasta las %(time)s"
@@ -121,7 +121,7 @@ msgid "You"
 msgstr "Tú"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:67
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:73
 msgid "Model"
 msgstr "Modelo"
 
@@ -159,7 +159,7 @@ msgid "Status"
 msgstr "Estado"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:18
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:32
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
 msgid "JupyterLab with the GPU"
 msgstr "JupyterLab con la GPU"
 
@@ -232,55 +232,56 @@ msgid "All sessions"
 msgstr "Todas las sesiones"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:99
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:105
 msgid "Ready"
 msgstr "Lista"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:99
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:105
 msgid "Failed"
 msgstr "Ha fallado"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:99
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:105
 msgid "Starting…"
 msgstr "Arrancando…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:32
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
 #, python-format
 msgid "%(gb)s GB"
 msgstr "%(gb)s GB"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:35
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:39
 msgid "What is running"
 msgstr "Qué está en marcha"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:38
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:42
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:45
 msgid "The model"
 msgstr "El modelo"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:47
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:53
 #, python-format
 msgid "This session continues session %(num)s: its files are in your home."
 msgstr "Esta sesión continúa la sesión %(num)s: sus archivos están en tu home."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:49
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:55
 msgid "Only the first machine of the booking is used."
 msgstr "Solo se usa el primer equipo de la reserva."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:58
 msgid "Open JupyterLab"
 msgstr "Abrir JupyterLab"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:54
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:60
 msgid "Chat with the model"
 msgstr "Chatear con el modelo"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:63
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:69
 msgid "The API"
 msgstr "La API"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:64
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:70
 msgid ""
 "OpenAI-compatible. Already set in JupyterLab as OPENAI_BASE_URL, "
 "OPENAI_API_KEY and MODEL."
@@ -288,48 +289,57 @@ msgstr ""
 "Compatible con OpenAI. En JupyterLab ya está en OPENAI_BASE_URL, "
 "OPENAI_API_KEY y MODEL."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:65
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:71
 msgid "Base URL"
 msgstr "URL base"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:66
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:72
 msgid "Key"
 msgstr "Clave"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:84
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:90
 msgid "Your files"
 msgstr "Tus archivos"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:86
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:92
 msgid "your storage: it stays"
 msgstr "tu almacén: se conserva"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:87
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:93
 msgid "downloaded models, read only"
 msgstr "modelos descargados, solo lectura"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:88
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:94
 #, python-format
 msgid "the rest of your home, at %(time)s"
 msgstr "el resto de tu home, a las %(time)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:102
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:108
 msgid "Almost there: the API is opening."
 msgstr "Casi está: se está abriendo la API."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:103
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:109
 msgid "Preparing the GPU…"
 msgstr "Preparando la GPU…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:104
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:110
 msgid "Loading the model into memory…"
 msgstr "Cargando el modelo en memoria…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:105
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:111
 msgid "Downloading the model…"
 msgstr "Descargando el modelo…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:111
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:115
+msgid "less than a minute left"
+msgstr "falta menos de un minuto"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:116
+#, python-format
+msgid "about %(n)s min left"
+msgstr "faltan unos %(n)s min"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:123
 msgid "Starting the model…"
 msgstr "Arrancando el modelo…"
 

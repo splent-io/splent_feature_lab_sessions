@@ -153,6 +153,8 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
                 "model": "starting",
                 "console": "ready",
                 "detail": "Loading weights\x07 50%",
+                "progress": 140,
+                "eta": "95",
             }
         ],
     )
@@ -162,6 +164,8 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
         "model": "starting",
         "console": "ready",
         "detail": "Loading weights 50%",
+        "progress": 99,
+        "eta": 95,
         "seen": True,
     }
 

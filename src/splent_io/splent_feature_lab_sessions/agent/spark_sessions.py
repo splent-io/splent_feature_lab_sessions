@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -169,6 +169,113 @@ def last_words(log_text):
         ):
             return line[:300]
     return lines[-1][:300] if lines else ""
+
+
+#: The steps vLLM goes through while it starts, latest first: what its log
+#: says in each and the share of the start (in %) each one spans.
+STEPS = (
+    (
+        "api",
+        re.compile(
+            r"starting vllm api server|application startup|uvicorn running|available routes",
+            re.I,
+        ),
+        95,
+        99,
+    ),
+    (
+        "gpu",
+        re.compile(
+            r"capturing cuda graphs|graph capturing|kv cache (memory|size)|autotun|kernel warmup",
+            re.I,
+        ),
+        72,
+        95,
+    ),
+    (
+        "compile",
+        re.compile(
+            r"torch\.compile|dynamo|compiling a graph|loading weights took|model loading took",
+            re.I,
+        ),
+        60,
+        72,
+    ),
+    (
+        "weights",
+        re.compile(
+            r"checkpoint shards|checkpoint size|loading model from scratch|loading weights",
+            re.I,
+        ),
+        8,
+        60,
+    ),
+    ("download", re.compile(r"downloading|fetching \d+ files", re.I), 2, 8),
+)
+COUNTER = re.compile(r"\|\s*(\d+)/(\d+)\s*\[")
+
+
+def startup_progress(log_text, elapsed, expected):
+    """How far a model's server is in its start, 0 to 99, and the step it is
+    in. The step bounds the guess; within it, vLLM's own counter when it
+    shows one (shards, graphs), else the time gone against the time the
+    start is expected to take."""
+    lines = [
+        PREFIX.sub("", ANSI.sub("", raw)).strip()
+        for raw in re.split(r"[\r\n]+", log_text)
+    ]
+    step, low, high, share = "boot", 0, 8, None
+    for line in reversed(lines):
+        found = next((s for s in STEPS if s[1].search(line)), None)
+        if found:
+            step, _, low, high = found
+            counter = COUNTER.search(line)
+            if counter and int(counter.group(2)) > 1:
+                share = int(counter.group(1)) / int(counter.group(2))
+            break
+    by_time = 100 * elapsed / expected if expected > 0 else 0
+    done = max(low, min(high, by_time))
+    if share is not None:
+        done = max(done, low + (high - low) * share)
+    return min(int(done), high, 99), step
+
+
+def snapshot_gib(name, root=MODELS):
+    """The size of a downloaded model's weights in GiB (0 when not there)."""
+    base = os.path.join(root, "hub", "models--" + name.replace("/", "--"), "snapshots")
+    total = 0
+    try:
+        for snap in os.listdir(base):
+            folder = os.path.join(base, snap)
+            for file in os.listdir(folder):
+                if file.endswith((".safetensors", ".bin", ".pt")):
+                    try:
+                        total += os.stat(os.path.join(folder, file)).st_size
+                    except OSError:
+                        pass
+            break
+    except OSError:
+        return 0.0
+    return total / 2**30
+
+
+def expected_start(name, learned, root=MODELS):
+    """Seconds a model's start should take: as long as it took last time
+    here, or a guess from the size of its weights (about 7 s per GiB from
+    disk, plus a minute for the rest)."""
+    if learned.get(name):
+        return float(learned[name])
+    return 60 + 7 * snapshot_gib(name, root)
+
+
+def parse_started(text):
+    """Docker's StartedAt (nanoseconds, Z) as an aware datetime, or None."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", text.strip())
+    if not m or m.group(1).startswith("0001"):
+        return None
+    return datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(
+        tzinfo=timezone.utc
+    )
 
 
 def welcome_notebook(session):
@@ -426,6 +533,17 @@ class Agent:
         self.saving = set()
         self.saved = []
         self.lock = threading.Lock()
+        #: Models starting: when each container started, the most shown of
+        #: its progress (it never goes back) and whether it downloaded.
+        self.started_at = {}
+        self.shown = {}
+        self.downloading = set()
+        self.timings_file = os.path.join(ROOT, "start-times.json")
+        try:
+            with open(self.timings_file) as fh:
+                self.timings = {str(k): float(v) for k, v in json.load(fh).items()}
+        except (OSError, ValueError, AttributeError):
+            self.timings = {}
 
     # portal
 
@@ -462,6 +580,7 @@ class Agent:
 
     def start(self, name, session):
         sid = int(session["id"])
+        self.started_at.pop(name, None)
         folder = self.folder(session)
         os.makedirs(folder, mode=0o700, exist_ok=True)
         common = [
@@ -607,6 +726,9 @@ class Agent:
 
     def remove(self, name):
         docker("rm", "-f", name)
+        self.started_at.pop(name, None)
+        self.shown.pop(name, None)
+        self.downloading.discard(name)
         log(f"spark-sessions: removed {name}")
 
     def as_owner(self, uid, *args, timeout=3600):
@@ -718,11 +840,57 @@ class Agent:
                 f"http://{self.address}:{int(session['model_port'])}/health"
             ):
                 out["model"] = "ready"
+                self.learn(name, session["model"])
             else:
                 out["model"] = "starting"
                 if model:
-                    out["detail"] = last_words(docker("logs", "--tail", "5", name)[1])
+                    text = docker("logs", "--tail", "300", name)[1]
+                    out["detail"] = last_words("\n".join(text.splitlines()[-5:]))
+                    out.update(self.progress(name, session["model"], text))
         return out
+
+    def elapsed(self, name):
+        """Seconds since the container started (None if docker does not say)."""
+        if name not in self.started_at:
+            code, text = docker("inspect", "-f", "{{.State.StartedAt}}", name)
+            self.started_at[name] = parse_started(text) if code == 0 else None
+        started = self.started_at[name]
+        if started is None:
+            return None
+        return max((datetime.now(timezone.utc) - started).total_seconds(), 0.0)
+
+    def progress(self, name, model, text):
+        """The progress bar of a model starting: per cent and seconds left."""
+        elapsed = self.elapsed(name)
+        if elapsed is None:
+            return {}
+        expected = expected_start(model, self.timings)
+        done, step = startup_progress(text, elapsed, expected)
+        if step == "download":
+            self.downloading.add(name)
+        done = max(done, self.shown.get(name, 0))
+        self.shown[name] = done
+        left = expected - elapsed
+        return {"progress": done, "eta": int(left) if left > 0 else None}
+
+    def learn(self, name, model):
+        """Once a model is up, keep how long its start took (not when it had
+        to be downloaded first): the next start's bar goes by it."""
+        if name not in self.shown:
+            return
+        self.shown.pop(name, None)
+        elapsed = self.elapsed(name)
+        if name in self.downloading or elapsed is None or elapsed < 5:
+            self.downloading.discard(name)
+            return
+        self.timings[model] = round(elapsed)
+        try:
+            tmp = self.timings_file + ".new"
+            with open(tmp, "w") as fh:
+                json.dump(self.timings, fh)
+            os.replace(tmp, self.timings_file)
+        except OSError as e:
+            log(f"spark-sessions: could not keep the start times ({e})")
 
     # the loop
 

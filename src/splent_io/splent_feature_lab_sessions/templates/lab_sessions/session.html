@@ -2,7 +2,7 @@
 
 {% block title %}{{ _('Your session') }}{% endblock %}
 
-{% macro badge(part, value) %}<span class="badge ls-badge" data-ls-part="{{ part }}" data-ls-state="{{ value }}">{% if value == 'ready' %}{{ _('Ready') }}{% elif value == 'failed' %}{{ _('Failed') }}{% else %}{{ _('Starting…') }}{% endif %}</span>{% endmacro %}
+{% macro badge(part, value, progress=none) %}<span class="badge ls-badge" data-ls-part="{{ part }}" data-ls-state="{{ value }}">{% if value == 'ready' %}{{ _('Ready') }}{% elif value == 'failed' %}{{ _('Failed') }}{% elif progress is not none %}{{ progress }} %{% else %}{{ _('Starting…') }}{% endif %}</span>{% endmacro %}
 
 {% block content %}
 <style nonce="{{ csp_nonce() }}">
@@ -16,6 +16,10 @@
 .ls-badge[data-ls-state="starting"] { background: #e8eef9; color: #1d4f9c; }
 .ls-badge[data-ls-state="ready"] { background: var(--s-success, #12805c); color: #fff; }
 .ls-badge[data-ls-state="failed"] { background: var(--s-danger, #c8323c); color: #fff; }
+.ls-bar { height: .4rem; border-radius: 999px; background: #e8eef9; overflow: hidden; margin-top: .45rem; max-width: 22rem; }
+.ls-bar[hidden] { display: none; }
+.ls-bar > span { display: block; height: 100%; width: 0; background: #1d4f9c; border-radius: inherit; transition: width .8s ease; }
+.ls-badge { font-variant-numeric: tabular-nums; }
 .ls-detail { font-size: .8rem; color: var(--s-text-muted, #5d6b82); margin-top: .2rem; }
 .ls-detail.is-failed { font-family: var(--bs-font-monospace); font-size: .75rem; color: var(--s-danger, #c8323c); word-break: break-all; }
 .ls-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
@@ -36,8 +40,10 @@
     {% if reservation.mode == 'model' %}
     <div class="ls-row">
       <div class="ls-what"><b>{{ _('The model') }}</b>
-        <div class="ls-detail" data-ls-detail></div></div>
-      {{ badge('model', state.model) }}
+        <div class="ls-detail" data-ls-detail></div>
+        {% set p = state.progress if state.model == 'starting' else none %}
+        <div class="ls-bar" data-ls-bar role="progressbar" aria-label="{{ _('The model') }}" aria-valuemin="0" aria-valuemax="100"{% if p is none %} hidden{% else %} aria-valuenow="{{ p }}"{% endif %}><span></span></div></div>
+      {{ badge('model', state.model, state.progress) }}
     </div>
     {% endif %}
     <div class="ls-row">
@@ -104,16 +110,37 @@ print(reply.choices[0].message.content)</pre>
     [/loading (safetensors|weights|model)|load(ed)? weights|model loading|checkpoint shards/i, {{ _('Loading the model into memory…')|tojson }}],
     [/download|fetching|\.safetensors|snapshot|hf_hub|huggingface/i, {{ _('Downloading the model…')|tojson }}]
   ];
+  function left(eta) {
+    if (eta == null) return '';
+    if (eta < 60) return {{ _('less than a minute left')|tojson }};
+    return {{ _('about %(n)s min left', n='N')|tojson }}.replace('N', Math.ceil(eta / 60));
+  }
   function words(s) {
     if (s.model === 'failed') return s.detail || '';
-    if (s.model !== 'starting' || !s.detail) return '';
-    for (var i = 0; i < steps.length; i++) if (steps[i][0].test(s.detail)) return steps[i][1];
-    return {{ _('Starting the model…')|tojson }};
+    if (s.model !== 'starting') return '';
+    var step = '';
+    if (s.detail) {
+      step = {{ _('Starting the model…')|tojson }};
+      for (var i = 0; i < steps.length; i++) if (steps[i][0].test(s.detail)) { step = steps[i][1]; break; }
+    }
+    return [step, left(s.eta)].filter(Boolean).join(' · ');
   }
-  function paint(part, value) {
+  function bar(s) {
+    var el = root.querySelector('[data-ls-bar]');
+    if (!el) return;
+    var on = s.model === 'starting' && s.progress != null;
+    el.hidden = !on;
+    if (!on) return;
+    el.firstElementChild.style.width = s.progress + '%';
+    el.setAttribute('aria-valuenow', s.progress);
+  }
+  function paint(part, value, progress) {
     if (!value) return;
     var badge = root.querySelector('[data-ls-part="' + part + '"]');
-    if (badge) { badge.dataset.lsState = value; badge.textContent = labels[value] || value; }
+    if (badge) {
+      badge.dataset.lsState = value;
+      badge.textContent = value === 'starting' && progress != null ? progress + ' %' : (labels[value] || value);
+    }
     var open = root.querySelector('[data-ls-open="' + part + '"]');
     if (open) open.classList.toggle('disabled', value !== 'ready');
   }
@@ -123,7 +150,8 @@ print(reply.choices[0].message.content)</pre>
       .then(function (s) {
         if (!s) return;
         if (s.over) { window.location.reload(); return; }
-        paint('model', s.model); paint('console', s.console);
+        paint('model', s.model, s.progress); paint('console', s.console);
+        bar(s);
         var detail = root.querySelector('[data-ls-detail]');
         if (detail) {
           detail.textContent = words(s);

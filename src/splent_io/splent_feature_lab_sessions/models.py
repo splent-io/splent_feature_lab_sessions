@@ -30,6 +30,10 @@ class LabSession(db.Model):
     console_state = db.Column(db.String(10), nullable=False, default=STARTING)
     #: The last thing the model's server said while it was not ready yet.
     detail = db.Column(db.String(300), nullable=False, default="")
+    #: How far the model's start is (0-99) and the seconds it should still
+    #: take, as the agent guesses them; None when it cannot tell.
+    progress = db.Column(db.SmallInteger, nullable=True)
+    eta = db.Column(db.Integer, nullable=True)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
     reservation = db.relationship("Reservation")

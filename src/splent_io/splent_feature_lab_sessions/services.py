@@ -135,6 +135,16 @@ def continue_window(old, now):
     return timeutil.to_utc(start_local), timeutil.to_utc(end_local)
 
 
+def _bounded(value, low: int, high: int):
+    """An int the agent sent, within bounds; None if it is not a number."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return max(low, min(high, int(value)))
+    except (TypeError, ValueError):
+        return None
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -373,6 +383,8 @@ class LabSessionService(BaseService):
                 ch for ch in str(report.get("detail") or "") if ch.isprintable()
             )
             row.detail = detail[:300]
+            row.progress = _bounded(report.get("progress"), 0, 99)
+            row.eta = _bounded(report.get("eta"), 0, 24 * 3600)
             row.updated_at = utcnow()
             kept += 1
         db.session.commit()
@@ -391,6 +403,8 @@ class LabSessionService(BaseService):
             else (STARTING if model else None),
             "console": row.console_state if fresh else STARTING,
             "detail": row.detail if fresh else "",
+            "progress": row.progress if fresh else None,
+            "eta": row.eta if fresh else None,
             "seen": fresh,
         }
 
