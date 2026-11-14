@@ -50,7 +50,7 @@ models     = ["CachedModel", "LabIncident", "LabSession", "SavedSession", "Sessi
 commands   = []
 hooks      = []
 services   = ["LabSessionService"]
-signals    = []
+signals    = ["lab-incident"]
 translations = ["es"]
 docker     = []
 

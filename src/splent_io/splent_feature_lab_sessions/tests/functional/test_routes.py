@@ -872,6 +872,31 @@ def test_incidents_need_the_token_and_a_known_kind(test_client):
         assert len(start.detail) == 8000
 
 
+def test_a_report_with_incidents_is_announced_once(test_client):
+    from splent_io.splent_feature_lab_sessions.signals import lab_incident
+
+    heard = []
+
+    def listen(sender, incidents, **kwargs):
+        heard.append([(i.kind, i.node, i.summary) for i in incidents])
+
+    app = test_client.application
+    lab_incident.connect(listen, app)
+    try:
+        _problems(test_client, 1, [{"kind": "whatever", "summary": "x"}])
+        _problems(
+            test_client,
+            1,
+            [
+                {"kind": "mining", "summary": "xmrig"},
+                {"kind": "gpu", "summary": "100 %"},
+            ],
+        )
+    finally:
+        lab_incident.disconnect(listen, app)
+    assert heard == [[("mining", 1, "xmrig"), ("gpu", 1, "100 %")]]
+
+
 def test_marking_incidents_as_reviewed_clears_the_badge(test_client):
     from splent_io.splent_feature_lab_sessions.services import unreviewed_incidents
 

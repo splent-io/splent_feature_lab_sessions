@@ -500,8 +500,8 @@ class LabSessionService(BaseService):
         return kept
 
     def continue_session(self, old, user, now=None):
-        """Book again what session ``old`` was, from the half hour under way
-        for as long as it lasted (in half hours, at least one), starting
+        """Book again what session ``old`` was, from now for as long as it
+        lasted (half an hour at least), starting
         with the files kept from it. Returns (booking or None, [errors])."""
         from splent_framework.services.service_locator import service_proxy
 
@@ -663,7 +663,7 @@ def record_incidents(node: int, problems) -> int:
 
     if not isinstance(problems, list):
         return 0
-    kept = 0
+    kept = []
     for problem in problems[:INCIDENTS_PER_REPORT]:
         if not isinstance(problem, dict) or problem.get("kind") not in INCIDENT_KINDS:
             continue
@@ -674,24 +674,38 @@ def record_incidents(node: int, problems) -> int:
         model = _printable(problem.get("model"), 200) or (
             booking.model if booking else ""
         )
-        db.session.add(
-            LabIncident(
-                node=node,
-                kind=problem["kind"],
-                reservation_id=reservation_id,
-                email=booking.user.email if booking and booking.user else None,
-                model=model or None,
-                summary=_printable(problem.get("summary"), 300),
-                detail=_printable(problem.get("detail"), INCIDENT_DETAIL, lines=True),
-            )
+        incident = LabIncident(
+            node=node,
+            kind=problem["kind"],
+            reservation_id=reservation_id,
+            email=booking.user.email if booking and booking.user else None,
+            model=model or None,
+            summary=_printable(problem.get("summary"), 300),
+            detail=_printable(problem.get("detail"), INCIDENT_DETAIL, lines=True),
         )
-        kept += 1
+        db.session.add(incident)
+        kept.append(incident)
     if kept:
         LabIncident.query.filter(
             LabIncident.at < utcnow() - timedelta(days=INCIDENT_DAYS)
         ).delete(synchronize_session=False)
     db.session.commit()
-    return kept
+    if kept:
+        _announce_incidents(kept)
+    return len(kept)
+
+
+def _announce_incidents(kept):
+    """Tell whoever listens (a mail to the administrators) what went wrong.
+    A receiver that fails never loses the incidents."""
+    from flask import current_app
+
+    from splent_io.splent_feature_lab_sessions.signals import lab_incident
+
+    try:
+        lab_incident.send(current_app._get_current_object(), incidents=kept)
+    except Exception:
+        current_app.logger.exception("lab-incident receiver failed")
 
 
 def incidents(limit: int = 500) -> list[LabIncident]:
