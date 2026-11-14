@@ -529,3 +529,42 @@ msgstr ""
 msgid "Starting the model…"
 msgstr ""
 
+
+msgid "Incidents"
+msgstr ""
+
+msgid "Model failed"
+msgstr ""
+
+msgid "Slow load"
+msgstr ""
+
+msgid "Did not start"
+msgstr ""
+
+msgid "Not saved"
+msgstr ""
+
+msgid "Not rewritten"
+msgstr ""
+
+msgid "Agent"
+msgstr ""
+
+msgid "Type"
+msgstr ""
+
+msgid "Person"
+msgstr ""
+
+msgid "What happened"
+msgstr ""
+
+msgid "Log"
+msgstr ""
+
+msgid "Mark all as reviewed"
+msgstr ""
+
+msgid "None."
+msgstr ""

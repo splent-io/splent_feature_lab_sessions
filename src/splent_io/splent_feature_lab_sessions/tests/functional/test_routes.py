@@ -646,3 +646,131 @@ def test_the_chat_tools_are_the_owners_while_the_booking_is_on(test_client):
     for path in paths:
         assert test_client.post(f"/sessions/{old}/{path}").status_code == 410
         assert test_client.post(f"/sessions/{code}/{path}").status_code == 404
+
+
+# -- incidents ----------------------------------------------------------------
+
+
+def _problems(client, node, problems, token=TOKEN):
+    return client.post(
+        f"/sessions/api/node/{node}",
+        json={"sessions": [], "problems": problems},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def _admin(client, email="boss@us.es"):
+    with client.application.app_context():
+        user = User(email=email, active=True, role="admin")
+        user.set_password("test1234")
+        db.session.add(user)
+        db.session.commit()
+    login(client, email, "test1234")
+
+
+def test_what_goes_wrong_on_a_machine_is_kept_for_the_admin(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    log = "loading...\nValueError: max_num_seqs (256) exceeds available Mamba cache blocks (233)"
+    assert (
+        _problems(
+            test_client,
+            1,
+            [
+                {
+                    "kind": "model",
+                    "id": rid,
+                    "summary": "ValueError: max_num_seqs (256) exceeds available Mamba cache blocks (233)",
+                    "detail": log,
+                },
+                {
+                    "kind": "reshard",
+                    "model": "google/gemma-4-31B-it",
+                    "summary": "no room",
+                },
+            ],
+        ).status_code
+        == 200
+    )
+    _admin(test_client)
+    html = test_client.get("/sessions/admin/incidents").get_data(as_text=True)
+    assert "ana@us.es" in html and f"#{rid}" in html
+    assert "Qwen/Qwen3-8B" in html  # taken from the booking
+    assert "google/gemma-4-31B-it" in html
+    assert "Mamba cache blocks" in html and "loading..." in html
+    assert "Spark 1" in html
+    assert 'href="/sessions/admin/incidents"' in html  # in the admin menu
+
+
+def test_the_incidents_page_is_for_administrators(test_client):
+    _user(test_client, "ana@us.es")
+    login(test_client, "ana@us.es", "test1234")
+    assert test_client.get("/sessions/admin/incidents").status_code in (302, 403)
+    assert test_client.post("/sessions/admin/incidents/reviewed").status_code in (
+        302,
+        403,
+    )
+    html = test_client.get("/my-bookings").get_data(as_text=True)
+    assert 'href="/sessions/admin/incidents"' not in html
+
+
+def test_incidents_need_the_token_and_a_known_kind(test_client):
+    from splent_io.splent_feature_lab_sessions.models import LabIncident
+
+    assert (
+        _problems(test_client, 1, [{"kind": "model"}], token="nope").status_code == 401
+    )
+    _problems(
+        test_client,
+        2,
+        [
+            {"kind": "whatever", "summary": "x"},
+            "not a dict",
+            {
+                "kind": "start",
+                "summary": "a\x00b" + "y" * 400,
+                "detail": "z" * 20000,
+                "id": "x",
+            },
+        ]
+        + [{"kind": "agent", "summary": str(n)} for n in range(40)],
+    )
+    with test_client.application.app_context():
+        rows = LabIncident.query.all()
+        assert len(rows) == 18  # at most 20 per report, the bad ones dropped
+        start = next(r for r in rows if r.kind == "start")
+        assert start.node == 2 and start.reservation_id is None
+        assert start.summary.startswith("aby") and len(start.summary) == 300
+        assert len(start.detail) == 8000
+
+
+def test_marking_incidents_as_reviewed_clears_the_badge(test_client):
+    from splent_io.splent_feature_lab_sessions.services import unreviewed_incidents
+
+    _problems(test_client, 1, [{"kind": "save", "summary": "rsync failed"}] * 3)
+    _admin(test_client)
+    with test_client.application.app_context():
+        assert unreviewed_incidents() == 3
+    html = test_client.get("/sessions/admin/incidents").get_data(as_text=True)
+    assert "/sessions/admin/incidents/reviewed" in html
+    test_client.post("/sessions/admin/incidents/reviewed")
+    with test_client.application.app_context():
+        assert unreviewed_incidents() == 0
+    html = test_client.get("/sessions/admin/incidents").get_data(as_text=True)
+    assert "rsync failed" in html  # still there, just seen
+    assert "/sessions/admin/incidents/reviewed" not in html
+
+
+def test_old_incidents_go_away(test_client):
+    from splent_io.splent_feature_lab_sessions.models import LabIncident
+
+    with test_client.application.app_context():
+        db.session.add(
+            LabIncident(
+                node=1, kind="agent", summary="old", at=_now() - timedelta(days=91)
+            )
+        )
+        db.session.commit()
+    _problems(test_client, 1, [{"kind": "agent", "summary": "new"}])
+    with test_client.application.app_context():
+        assert [r.summary for r in LabIncident.query.all()] == ["new"]

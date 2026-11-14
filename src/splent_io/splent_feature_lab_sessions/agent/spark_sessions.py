@@ -43,17 +43,29 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.5.0"
+VERSION = "1.7.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
 LABEL = "spark.session"
 NOBODY_UID = 2999
 PAST = "past-sessions"
+#: What vLLM builds for the GB10 the first time a model starts (torch.compile
+#: graphs, Triton and CUDA kernels, FlashInfer tunings), kept on the
+#: machine's disk under MODELS/compile-cache: the next start of that model
+#: finds it done.
+COMPILE_CACHES = (
+    ("vllm", "/root/.cache/vllm"),
+    ("triton", "/root/.triton"),
+    ("nv", "/root/.nv"),
+    ("flashinfer", "/root/.cache/flashinfer"),
+    ("inductor", "/tmp/torchinductor_root"),
+)
 #: What is not worth keeping from a home: caches the next session rebuilds.
 NOT_SAVED = {".cache", "__pycache__", ".ipynb_checkpoints", ".triton", ".nv"}
 #: The top of the home: the links the session makes again.
@@ -400,14 +412,198 @@ def serve_options(name, root=MODELS):
     return options
 
 
-def model_command(session, max_len, root=MODELS):
+#: Requests a model server takes at once: a booking is one person (and the
+#: agents they run). vLLM's 256 does not fit the cache of the hybrid models
+#: (Qwen 3.5 and later refuse to start) and captures graphs for batches
+#: nobody sends.
+MAX_SEQS = 32
+
+#: fastsafetensors lays each weights file whole on the GPU before placing
+#: its tensors: a 46 GiB one (Gemma 4 31B) runs the machine out of memory.
+BIG_SHARD_GIB = 16
+
+
+def largest_shard_gib(name, root=MODELS):
+    """The size in GiB of a downloaded model's biggest .safetensors file;
+    None when it is not downloaded."""
+    repo, _quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
+    if not snap:
+        return None
+    sizes = [0]
+    for f in files_in(snap):
+        if f.endswith(".safetensors"):
+            try:
+                sizes.append(os.stat(os.path.join(snap, f)).st_size)
+            except OSError:
+                pass
+    return max(sizes) / 2**30
+
+
+#: Models with bigger files are rewritten once, in pieces of PIECE_GIB, under
+#: MODELS/RESHARDED/<org--model>/<commit>: fastsafetensors reads those.
+PIECE_GIB = 4
+RESHARDED = "resharded"
+CHUNK = 64 * 2**20
+FORGET_EVERY = 2**30
+
+
+def resharded_dir(name, root=MODELS):
+    """The folder with a model's weights rewritten in pieces (see reshard)
+    for the commit downloaded; None when there is none (yet)."""
+    repo, _quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
+    if not snap:
+        return None
+    out = os.path.join(root, RESHARDED, repo.replace("/", "--"), os.path.basename(snap))
+    index = os.path.join(out, "model.safetensors.index.json")
+    return out if os.path.isfile(index) else None
+
+
+def safetensors_header(path):
+    """(the header of a .safetensors file, where its data starts)."""
+    with open(path, "rb") as fh:
+        size = int.from_bytes(fh.read(8), "little")
+        return json.loads(fh.read(size)), 8 + size
+
+
+def _forget(fh):
+    """Drop a file's pages from the page cache: on the GB10 it is the GPU's
+    memory too, and a model starting meanwhile would count it as taken."""
+    try:
+        fh.flush()
+        os.fdatasync(fh.fileno())
+        os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (OSError, AttributeError, ValueError):
+        pass
+
+
+def reshard(snap, out, piece=PIECE_GIB * 2**30):
+    """Write the weights of the snapshot ``snap`` again in files of at most
+    ``piece`` bytes (a tensor bigger than that alone in its file), with
+    their index and a copy of everything else, into ``out``: built in
+    ``out``.partial and renamed when complete. The bytes go across as they
+    are; no torch needed."""
+    tmp = out + ".partial"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    tensors, meta = [], {}
+    for f in files_in(snap):
+        if not f.endswith(".safetensors"):
+            continue
+        head, start = safetensors_header(os.path.join(snap, f))
+        meta.update(head.pop("__metadata__", None) or {})
+        for tname, info in sorted(
+            head.items(), key=lambda kv: kv[1]["data_offsets"][0]
+        ):
+            tensors.append((f, start, tname, info))
+    pieces, size = [[]], 0
+    for t in tensors:
+        n = t[3]["data_offsets"][1] - t[3]["data_offsets"][0]
+        if pieces[-1] and size + n > piece:
+            pieces.append([])
+            size = 0
+        pieces[-1].append(t)
+        size += n
+    weight_map, total = {}, 0
+    for i, part in enumerate(pieces, 1):
+        fname = f"model-{i:05d}-of-{len(pieces):05d}.safetensors"
+        head, offset = {}, 0
+        for _f, _start, tname, info in part:
+            n = info["data_offsets"][1] - info["data_offsets"][0]
+            head[tname] = {
+                "dtype": info["dtype"],
+                "shape": info["shape"],
+                "data_offsets": [offset, offset + n],
+            }
+            offset += n
+            weight_map[tname] = fname
+        total += offset
+        if meta:
+            head["__metadata__"] = meta
+        raw = json.dumps(head, separators=(",", ":")).encode()
+        raw += b" " * (-len(raw) % 8)
+        with open(os.path.join(tmp, fname), "wb") as w:
+            w.write(len(raw).to_bytes(8, "little") + raw)
+            pending = 0
+            for f, start, _tname, info in part:
+                a, b = info["data_offsets"]
+                with open(os.path.join(snap, f), "rb") as r:
+                    r.seek(start + a)
+                    left = b - a
+                    while left:
+                        buf = r.read(min(CHUNK, left))
+                        if not buf:
+                            raise OSError(f"{f} ends early")
+                        w.write(buf)
+                        left -= len(buf)
+                        pending += len(buf)
+                        if pending >= FORGET_EVERY:
+                            _forget(r)
+                            _forget(w)
+                            pending = 0
+                    _forget(r)
+            _forget(w)
+    for f in files_in(snap):
+        if f.endswith(".safetensors") or f == "model.safetensors.index.json":
+            continue
+        os.makedirs(os.path.dirname(os.path.join(tmp, f)), exist_ok=True)
+        shutil.copyfile(os.path.join(snap, f), os.path.join(tmp, f))
+    with open(os.path.join(tmp, "model.safetensors.index.json"), "w") as fh:
+        json.dump({"metadata": {"total_size": total}, "weight_map": weight_map}, fh)
+    shutil.rmtree(out, ignore_errors=True)
+    os.replace(tmp, out)
+    return out
+
+
+def to_reshard(root=MODELS):
+    """The downloaded models (not GGUF) with a weights file over
+    BIG_SHARD_GIB and no copy in pieces yet."""
+    return [
+        name
+        for name in cached_models(root)
+        if ":" not in name
+        and (largest_shard_gib(name, root) or 0) > BIG_SHARD_GIB
+        and not resharded_dir(name, root)
+    ]
+
+
+def stale_reshards(root=MODELS):
+    """Copies in pieces nobody can use: their snapshot is gone from the
+    cache, or they were left half done."""
+    out = []
+    top = os.path.join(root, RESHARDED)
+    try:
+        repos = sorted(os.listdir(top))
+    except OSError:
+        return out
+    for repo in repos:
+        try:
+            commits = sorted(os.listdir(os.path.join(top, repo)))
+        except OSError:
+            continue
+        snaps = os.path.join(root, "hub", "models--" + repo, "snapshots")
+        for commit in commits:
+            if commit.endswith(".partial") or not os.path.isdir(
+                os.path.join(snaps, commit)
+            ):
+                out.append(os.path.join(top, repo, commit))
+    return out
+
+
+def model_command(session, max_len, root=MODELS, fast=True):
     """(which image, the arguments after it) of a session's model server.
 
     GGUF goes to llama-server (the image's entrypoint), which downloads into
     the same Hugging Face cache and takes the key from LLAMA_API_KEY; every
     layer on the GPU, the template of the model (--jinja) so that thinking
     comes back as reasoning_content, as vLLM's does. The rest goes to
-    vLLM, on the branch booked when there is one."""
+    vLLM, on the branch booked when there is one. On the GB10's shared
+    memory vLLM's usual loader copies the weights at about 140 MB/s (a
+    minute and a half for 14 GiB): they are read with fastsafetensors (a
+    couple of seconds) when the model is here with files of a sensible
+    size, or rewritten in pieces of one, and ``fast`` is on; else read
+    ahead into the page cache first."""
     name = session["model"]
     repo, quant, revision = split_name(name)
     if quant:
@@ -429,29 +625,57 @@ def model_command(session, max_len, root=MODELS):
         if "embed" in name.lower():
             args.append("--embeddings")
         return "llama", args
+    shard = largest_shard_gib(name, root)
+    pieces = (
+        resharded_dir(name, root) if fast and (shard or 0) > BIG_SHARD_GIB else None
+    )
     args = [
         "vllm",
         "serve",
-        repo,
+        "/root/.cache/huggingface/" + os.path.relpath(pieces, root) if pieces else repo,
         "--served-model-name",
         name,
         "--gpu-memory-utilization",
         str(session["gpu_share"]),
         "--max-model-len",
         str(max_len),
+        "--max-num-seqs",
+        str(MAX_SEQS),
     ]
-    if revision:
+    if revision and not pieces:
         args += ["--revision", revision, "--tokenizer-revision", revision]
+    if fast and (pieces or (shard is not None and shard <= BIG_SHARD_GIB)):
+        args += ["--load-format", "fastsafetensors"]
+    else:
+        args += ["--safetensors-load-strategy", "prefetch"]
     return "vllm", args + serve_options(name, root)
+
+
+#: A traceback through fastsafetensors' loader (not its warnings).
+FAST_LOAD_FAILED = re.compile(
+    r'File "[^"]*fastsafetensors|fastsafetensors_weights_iterator', re.I
+)
+
+
+def fast_load_failed(log_text):
+    """Whether a model server died in fastsafetensors' loader: some
+    checkpoints it cannot read, and those start again the usual way."""
+    return bool(FAST_LOAD_FAILED.search(log_text))
+
+
+#: The guess of a first start: compiling for the GB10 and the rest, plus
+#: the weights.
+GUESS_BASE = 90
+GUESS_PER_GIB = 1.5
 
 
 def expected_start(name, learned, root=MODELS):
     """Seconds a model's start should take: as long as it took last time
-    here, or a guess from the size of its weights (about 7 s per GiB from
-    disk, plus a minute for the rest)."""
+    here, or a guess from the size of its weights (GUESS_PER_GIB s per GiB
+    plus GUESS_BASE for the rest)."""
     if learned.get(name):
         return float(learned[name])
-    return 60 + 7 * snapshot_gib(name, root)
+    return GUESS_BASE + GUESS_PER_GIB * snapshot_gib(name, root)
 
 
 def parse_started(text):
@@ -649,6 +873,19 @@ def lab_script(session):
 # -- the machine ------------------------------------------------------------
 
 
+#: What went wrong and the portal has not heard about yet: at most this many
+#: are kept while it does not answer, and this many go in each report.
+MAX_PROBLEMS = 50
+PROBLEMS_PER_REPORT = 20
+PROBLEM_LINES = 80
+#: The same problem again within this many seconds is not told twice.
+PROBLEM_QUIET = 600
+
+
+def tail(text, lines=PROBLEM_LINES):
+    return "\n".join((text or "").splitlines()[-lines:])[-8000:]
+
+
 def log(message):
     print(message, file=sys.stderr, flush=True)
 
@@ -722,6 +959,11 @@ class Agent:
         self.saving = set()
         self.saved = []
         self.lock = threading.Lock()
+        #: What went wrong, for the admin (sent with the next report), and
+        #: the model servers whose failure is already in it.
+        self.problems = []
+        self.told = set()
+        self.last_told = {}
         #: Models starting: when each container started, the most shown of
         #: its progress (it never goes back) and whether it downloaded.
         self.started_at = {}
@@ -733,15 +975,53 @@ class Agent:
                 self.timings = {str(k): float(v) for k, v in json.load(fh).items()}
         except (OSError, ValueError, AttributeError):
             self.timings = {}
+        #: Models whose weights fastsafetensors could not read: they load
+        #: the usual way from then on.
+        #: The model being rewritten in pieces (a thread), when to look for
+        #: the next, and those that could not be.
+        self.splitting = None
+        self.next_split = 0.0
+        self.split_failed = set()
+        self.plain_file = os.path.join(ROOT, "plain-load.json")
+        try:
+            with open(self.plain_file) as fh:
+                self.plain = {str(m) for m in json.load(fh)}
+        except (OSError, ValueError, TypeError):
+            self.plain = set()
 
     # portal
+
+    def problem(self, kind, summary, detail="", session=None, model=None):
+        """Keep something that went wrong for the admin to see."""
+        entry = {"kind": kind, "summary": str(summary).strip()[-300:]}
+        if detail:
+            entry["detail"] = tail(detail)
+        if session is not None:
+            entry["id"] = int(session["id"])
+            model = model or session.get("model")
+        if model:
+            entry["model"] = model
+        key = (kind, entry["summary"], entry.get("id"), model)
+        now = time.monotonic()
+        with self.lock:
+            if now - self.last_told.get(key, -PROBLEM_QUIET) < PROBLEM_QUIET:
+                return
+            self.last_told = {
+                k: t for k, t in self.last_told.items() if now - t < PROBLEM_QUIET
+            }
+            self.last_told[key] = now
+            self.problems.append(entry)
+            del self.problems[:-MAX_PROBLEMS]
 
     def talk(self, reports):
         payload = {"sessions": reports}
         with self.lock:
             saved = list(self.saved)
+            problems = self.problems[:PROBLEMS_PER_REPORT]
         if saved:
             payload["saved"] = saved
+        if problems:
+            payload["problems"] = problems
         if time.monotonic() >= self.next_cache:
             payload["cached"] = cached_models()
             self.next_cache = time.monotonic() + 60
@@ -760,6 +1040,7 @@ class Agent:
             answer = json.loads(res.read() or b"{}").get("sessions") or []
         with self.lock:
             self.saved = [s for s in self.saved if s not in saved]
+            self.problems = [p for p in self.problems if p not in problems]
         return answer
 
     # containers
@@ -770,6 +1051,7 @@ class Agent:
     def start(self, name, session):
         sid = int(session["id"])
         self.started_at.pop(name, None)
+        self.told.discard(name)
         folder = self.folder(session)
         os.makedirs(folder, mode=0o700, exist_ok=True)
         common = [
@@ -781,11 +1063,19 @@ class Agent:
             f"{LABEL}={sid}",
             "--restart",
             "no",
+            # Out of memory, the kernel takes a session before the machine's
+            # own services (its network among them).
+            "--oom-score-adj",
+            "1000",
         ]
         if name.endswith("-model"):
             env_file = os.path.join(folder, "model.env")
-            kind, command = model_command(session, self.max_len)
+            model = session["model"]
+            kind, command = model_command(
+                session, self.max_len, MODELS, fast=model not in self.plain
+            )
             secrets = {"HF_TOKEN": self.hf_token, "TZ": self.tz}
+            mounts = ["-v", f"{MODELS}:/root/.cache/huggingface"]
             if kind == "llama":
                 # The image's CUDA compiles its kernels for the GB10 on the
                 # first request (half a minute); kept on the shared disk, the
@@ -798,6 +1088,14 @@ class Agent:
                 )
             else:
                 secrets["VLLM_API_KEY"] = session["api_key"]
+                for folder_name, inside in COMPILE_CACHES:
+                    mounts += ["-v", f"{MODELS}/compile-cache/{folder_name}:{inside}"]
+            # Downloaded already: no asking the Hub about every file (and no
+            # waiting on it when it is slow or down).
+            if model in cached_models(MODELS):
+                secrets[
+                    "LLAMA_ARG_OFFLINE" if kind == "llama" else "HF_HUB_OFFLINE"
+                ] = "1"
             write_env(env_file, secrets)
             args = (
                 common
@@ -807,8 +1105,9 @@ class Agent:
                     "--ipc=host",
                     "--env-file",
                     env_file,
-                    "-v",
-                    f"{MODELS}:/root/.cache/huggingface",
+                ]
+                + mounts
+                + [
                     "-p",
                     f"{self.address}:{int(session['model_port'])}:8000",
                     self.llama_image if kind == "llama" else self.vllm_image,
@@ -912,6 +1211,8 @@ class Agent:
         code, out = docker(*args, timeout=120)
         if code != 0:
             log(f"spark-sessions: could not start {name}: {out.strip()[-300:]}")
+            words = last_words(out) or out.strip()[-200:] or "docker run"
+            self.problem("start", f"{name}: {words}", out, session)
         else:
             log(f"spark-sessions: started {name}")
 
@@ -920,11 +1221,13 @@ class Agent:
         self.started_at.pop(name, None)
         self.shown.pop(name, None)
         self.downloading.discard(name)
+        self.told.discard(name)
         log(f"spark-sessions: removed {name}")
 
     def as_owner(self, uid, *args, timeout=3600):
         """Run this file again as ``uid`` (storage is NFS with root_squash:
-        root cannot write there, the owner can). True if it went well."""
+        root cannot write there, the owner can). Whether it went well, and
+        what it said on stderr."""
         try:
             done = subprocess.run(
                 [sys.executable, os.path.abspath(__file__), *map(str, args)],
@@ -937,10 +1240,10 @@ class Agent:
             )
         except (OSError, subprocess.SubprocessError) as e:
             log(f"spark-sessions: {args[0]} as {uid} failed: {e}")
-            return False
+            return False, str(e)
         if done.returncode != 0:
             log(f"spark-sessions: {args[0]} as {uid}: {done.stderr.strip()[-300:]}")
-        return done.returncode == 0
+        return done.returncode == 0, done.stderr
 
     def save_then_delete(self, sid, folder):
         """Keep the home of a session that is over in its owner's storage,
@@ -956,7 +1259,7 @@ class Agent:
             uid, user = owner.get("uid"), owner.get("user")
             if uid and user and os.path.isdir(os.path.join(STORAGE, user)):
                 dst = past_folder(user, sid)
-                ok = self.as_owner(
+                ok, said = self.as_owner(
                     int(uid),
                     "save",
                     home,
@@ -971,6 +1274,13 @@ class Agent:
                             {"id": sid, "folder": f"{PAST}/session-{sid}"}
                         )
                     log(f"spark-sessions: kept session {sid} in {dst}")
+                else:
+                    self.problem(
+                        "save",
+                        said.strip().splitlines()[-1] if said.strip() else dst,
+                        said,
+                        {"id": sid},
+                    )
             shutil.rmtree(folder, ignore_errors=True)
             log(f"spark-sessions: deleted the files of session {sid}")
         finally:
@@ -1025,8 +1335,17 @@ class Agent:
             name = f"spark-s{sid}-model"
             model = containers.get(name)
             if model and not model[1]:
+                text = docker("logs", "--tail", "200", name)[1]
+                if session["model"] not in self.plain and fast_load_failed(text):
+                    self.problem("slow_load", last_words(text), text, session)
+                    self.load_plainly(name, session["model"])
+                    out["model"] = "starting"
+                    return out
                 out["model"] = "failed"
-                out["detail"] = last_words(docker("logs", "--tail", "60", name)[1])
+                out["detail"] = last_words("\n".join(text.splitlines()[-60:]))
+                if name not in self.told:
+                    self.told.add(name)
+                    self.problem("model", out["detail"], text, session)
             elif model and self.http_ok(
                 f"http://{self.address}:{int(session['model_port'])}/health"
             ):
@@ -1063,6 +1382,22 @@ class Agent:
         self.shown[name] = done
         left = expected - elapsed
         return {"progress": done, "eta": int(left) if left > 0 else None}
+
+    def load_plainly(self, name, model):
+        """fastsafetensors could not read this model: remove its server (the
+        next cycle starts it again) and load it the usual way from now on."""
+        log(f"spark-sessions: {model} loads without fastsafetensors")
+        self.plain.add(model)
+        try:
+            tmp = self.plain_file + ".new"
+            with open(tmp, "w") as fh:
+                json.dump(sorted(self.plain), fh)
+            os.replace(tmp, self.plain_file)
+        except OSError as e:
+            log(f"spark-sessions: could not keep {self.plain_file} ({e})")
+        docker("rm", "-f", name)
+        self.started_at.pop(name, None)
+        self.shown.pop(name, None)
 
     def learn(self, name, model):
         """Once a model is up, keep how long its start took (not when it had
@@ -1102,8 +1437,64 @@ class Agent:
         for name in start:
             self.start(name, by_name[name])
         self.tidy({int(s["id"]) for s in wanted})
+        self.split_big()
         containers = present()
         return [self.report(s, containers) for s in wanted]
+
+    def split_big(self):
+        """Every five minutes, while no model is starting, rewrite in pieces
+        one downloaded model with weights files too big for fastsafetensors
+        (a minute or two for 60 GB, in the background), and remove the
+        pieces of models no longer in the cache."""
+        if self.splitting and self.splitting.is_alive():
+            return
+        if self.shown or time.monotonic() < self.next_split:
+            return
+        self.next_split = time.monotonic() + 300
+        for path in stale_reshards(MODELS):
+            shutil.rmtree(path, ignore_errors=True)
+        todo = [m for m in to_reshard(MODELS) if m not in self.split_failed]
+        if not todo:
+            return
+        name = todo[0]
+        need = snapshot_gib(name, MODELS) * 2**30 + 50 * 2**30
+        if shutil.disk_usage(MODELS).free < need:
+            self.split_failed.add(name)
+            log(f"spark-sessions: no room to rewrite {name} in pieces")
+            self.problem(
+                "reshard",
+                f"no room: {need / 2**30:.0f} GB needed, "
+                f"{shutil.disk_usage(MODELS).free / 2**30:.0f} GB free",
+                model=name,
+            )
+            return
+        self.splitting = threading.Thread(
+            target=self.split_one, args=(name,), daemon=True
+        )
+        self.splitting.start()
+
+    def split_one(self, name):
+        repo, _quant, revision = split_name(name)
+        snap = snapshot_dir(repo, revision, MODELS)
+        out = os.path.join(
+            MODELS, RESHARDED, repo.replace("/", "--"), os.path.basename(snap)
+        )
+        began = time.monotonic()
+        try:
+            reshard(snap, out)
+            log(
+                f"spark-sessions: {name} rewritten in pieces in {time.monotonic() - began:.0f}s"
+            )
+        except Exception as e:
+            self.split_failed.add(name)
+            shutil.rmtree(out + ".partial", ignore_errors=True)
+            log(f"spark-sessions: could not rewrite {name} in pieces ({e})")
+            self.problem(
+                "reshard",
+                f"{type(e).__name__}: {e}",
+                traceback.format_exc(),
+                model=name,
+            )
 
     def run(self):
         if (
@@ -1127,6 +1518,9 @@ class Agent:
                 reports = self.cycle(reports)
             except Exception as e:  # keep going whatever happens
                 log(f"spark-sessions: {type(e).__name__}: {e}")
+                self.problem(
+                    "agent", f"{type(e).__name__}: {e}", traceback.format_exc()
+                )
             time.sleep(max(self.interval - (time.monotonic() - started), 1.0))
 
 

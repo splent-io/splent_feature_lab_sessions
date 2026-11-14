@@ -1,0 +1,101 @@
+{% extends shell('app') %}
+
+{% block title %}{{ _('Incidents') }}{% endblock %}
+
+{% block content %}
+<style>
+.li-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: 1rem; }
+.li-head h1 { margin: 0; }
+.li-table th button { border: 0; background: none; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
+.li-table th button::after { content: "↕"; margin-left: .3rem; opacity: .45; }
+.li-table th[aria-sort="ascending"] button::after { content: "▲"; opacity: 1; }
+.li-table th[aria-sort="descending"] button::after { content: "▼"; opacity: 1; }
+.li-new td:first-child { box-shadow: inset 3px 0 0 var(--bs-danger, #b3261e); }
+.li-new .li-when { font-weight: 600; }
+.li-model { overflow-wrap: anywhere; max-width: 16rem; }
+.li-summary { overflow-wrap: anywhere; max-width: 32rem; }
+.li-log { max-height: 22rem; overflow: auto; font-size: .75rem; background: var(--s-subtle, #f1f3f5); border-radius: .375rem; padding: .5rem .75rem; margin: .4rem 0 0; white-space: pre-wrap; }
+.li-kind { font-size: .75rem; font-weight: 600; border-radius: 999px; padding: .15rem .6rem; white-space: nowrap; background: var(--s-subtle, #f1f3f5); }
+.li-kind-model, .li-kind-start, .li-kind-agent { color: #8c1d18; background: #fce8e6; }
+.li-kind-save, .li-kind-reshard { color: #8a4b00; background: #fff4e5; }
+</style>
+
+{% set kinds = {
+    'model': _('Model failed'),
+    'slow_load': _('Slow load'),
+    'start': _('Did not start'),
+    'save': _('Not saved'),
+    'reshard': _('Not rewritten'),
+    'agent': _('Agent'),
+} %}
+{% set new = incidents | selectattr('reviewed_at', 'none') | list | length %}
+
+<div class="li-head">
+    <h1 class="h2"><b>{{ _('Incidents') }}</b>{% if new %} <span class="badge bg-danger align-middle fs-6">{{ new }}</span>{% endif %}</h1>
+    {% if new %}
+    <form method="POST" action="{{ url_for('lab_sessions.admin_incidents_reviewed') }}">
+        {{ action_form.csrf_token }}
+        <button class="btn btn-outline-secondary btn-sm" type="submit">{{ _('Mark all as reviewed') }}</button>
+    </form>
+    {% endif %}
+</div>
+
+{% if incidents %}
+<div class="table-responsive">
+<table class="table table-hover align-middle li-table" id="li-table">
+    <thead class="table-dark"><tr>
+        <th scope="col" aria-sort="descending"><button type="button" data-sort="at">{{ _('When') }}</button></th>
+        <th scope="col"><button type="button" data-sort="node">{{ _('Machine') }}</button></th>
+        <th scope="col"><button type="button" data-sort="kind">{{ _('Type') }}</button></th>
+        <th scope="col"><button type="button" data-sort="who">{{ _('Person') }}</button></th>
+        <th scope="col"><button type="button" data-sort="model">{{ _('Model') }}</button></th>
+        <th scope="col">{{ _('What happened') }}</th>
+    </tr></thead>
+    <tbody>
+    {% for i in incidents %}
+        <tr class="{{ 'li-new' if not i.reviewed_at }}" data-i="{{ loop.index0 }}" data-at="{{ i.at.isoformat() }}" data-node="{{ i.node }}" data-kind="{{ kinds.get(i.kind, i.kind) }}" data-who="{{ i.email or '' }}" data-model="{{ i.model or '' }}">
+            <td class="text-nowrap li-when">{{ pretty(i.at) }}</td>
+            <td class="text-nowrap">{{ nodes_label([i.node]) or i.node }}</td>
+            <td><span class="li-kind li-kind-{{ i.kind }}">{{ kinds.get(i.kind, i.kind) }}</span></td>
+            <td>{{ i.email or '—' }}{% if i.reservation_id %}<br><span class="text-muted small">#{{ i.reservation_id }}</span>{% endif %}</td>
+            <td class="li-model">{{ i.model or '—' }}</td>
+            <td class="li-summary">
+                {{ i.summary or '—' }}
+                {% if i.detail %}
+                <details><summary class="small text-muted">{{ _('Log') }}</summary><pre class="li-log">{{ i.detail }}</pre></details>
+                {% endif %}
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<p class="text-muted">{{ _('None.') }}</p>
+{% endif %}
+
+<script>
+(function () {
+    const table = document.getElementById('li-table');
+    if (!table) return;
+    const body = table.tBodies[0];
+    let key = 'at', dir = -1;
+    table.querySelectorAll('th button[data-sort]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const k = button.dataset.sort;
+            dir = k === key ? -dir : (k === 'at' ? -1 : 1);
+            key = k;
+            const rows = Array.from(body.rows);
+            rows.sort((a, b) => {
+                const x = a.dataset[key], y = b.dataset[key];
+                const c = key === 'node' ? Number(x) - Number(y) : x.localeCompare(y);
+                return c * dir || a.dataset.i - b.dataset.i;
+            });
+            rows.forEach((row) => body.appendChild(row));
+            table.querySelectorAll('th[aria-sort]').forEach((th) => th.removeAttribute('aria-sort'));
+            button.closest('th').setAttribute('aria-sort', dir > 0 ? 'ascending' : 'descending');
+        });
+    });
+})();
+</script>
+{% endblock %}

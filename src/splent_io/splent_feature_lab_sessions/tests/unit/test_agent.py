@@ -1,5 +1,6 @@
 """The machine agent's decisions, without docker or a network."""
 
+import json
 import importlib.util
 from pathlib import Path
 
@@ -281,10 +282,10 @@ def test_a_start_is_expected_to_take_what_it_took_last_time(agent, tmp_path):
     snap.mkdir(parents=True)
     (snap / "model.safetensors").write_bytes(b"\0" * 2**20)
     assert agent.expected_start("acme/m", {}, str(tmp_path)) == pytest.approx(
-        60 + 7 / 1024
+        agent.GUESS_BASE + agent.GUESS_PER_GIB / 1024
     )
     assert agent.expected_start("acme/m", {"acme/m": 170}, str(tmp_path)) == 170
-    assert agent.expected_start("acme/none", {}, str(tmp_path)) == 60
+    assert agent.expected_start("acme/none", {}, str(tmp_path)) == agent.GUESS_BASE
 
 
 def test_docker_start_times(agent):
@@ -483,3 +484,375 @@ def test_llama_cpp_logs_count_as_steps(agent):
     assert agent.startup_progress(log, 0, 180)[1] == "gpu"
     log += "1.45.727 I srv  server_run_i: model loaded\n"
     assert agent.startup_progress(log, 0, 180)[1] == "api"
+
+
+def test_vllm_reads_the_weights_with_fastsafetensors(agent, monkeypatch, tmp_path):
+    _snapshot(tmp_path / "models", "Qwen/Qwen3-8B", ["config.json", "m.safetensors"])
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
+    assert args[args.index("--load-format") + 1] == "fastsafetensors"
+    assert "--safetensors-load-strategy" not in args
+
+
+def test_huge_weight_files_are_read_ahead_instead(agent, monkeypatch, tmp_path):
+    _snapshot(tmp_path / "models", "google/big", ["config.json", "m.safetensors"])
+    monkeypatch.setattr(agent, "BIG_SHARD_GIB", 0.5 / 2**20)
+    args, _env = _command(agent, monkeypatch, tmp_path, "google/big")
+    assert "--load-format" not in args
+    assert args[args.index("--safetensors-load-strategy") + 1] == "prefetch"
+
+
+def test_what_is_not_downloaded_yet_is_read_ahead(agent, monkeypatch, tmp_path):
+    args, _env = _command(agent, monkeypatch, tmp_path, "acme/new")
+    assert "--load-format" not in args
+    assert args[args.index("--safetensors-load-strategy") + 1] == "prefetch"
+
+
+def _safetensors(path, tensors):
+    """Write ``tensors`` ({name: bytes}) as a .safetensors file (U8)."""
+    head, data = {"__metadata__": {"format": "pt"}}, b""
+    for name, raw in tensors.items():
+        head[name] = {
+            "dtype": "U8",
+            "shape": [len(raw)],
+            "data_offsets": [len(data), len(data) + len(raw)],
+        }
+        data += raw
+    text = json.dumps(head).encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(len(text).to_bytes(8, "little") + text + data)
+
+
+def _read_tensors(folder):
+    out = {}
+    for f in sorted(folder.glob("*.safetensors")):
+        raw = f.read_bytes()
+        size = int.from_bytes(raw[:8], "little")
+        head = json.loads(raw[8 : 8 + size])
+        head.pop("__metadata__", None)
+        for name, info in head.items():
+            a, b = info["data_offsets"]
+            out[name] = (f.name, raw[8 + size + a : 8 + size + b])
+    return out
+
+
+def _big_model(tmp_path, repo="google/big", commit="a"):
+    snap = _snapshot(tmp_path / "models", repo, ["config.json", "sub/x.json"], commit)
+    _safetensors(
+        snap / "model-00001-of-00002.safetensors", {"a": b"A" * 600, "b": b"B" * 1000}
+    )
+    _safetensors(
+        snap / "model-00002-of-00002.safetensors", {"c": b"C" * 1400, "d": b"D" * 200}
+    )
+    (snap / "model.safetensors.index.json").write_text("{}")
+    return snap
+
+
+def test_big_weights_are_rewritten_in_pieces_byte_for_byte(agent, tmp_path):
+    snap = _big_model(tmp_path)
+    out = tmp_path / "out"
+    agent.reshard(str(snap), str(out), piece=1600)
+    got = _read_tensors(out)
+    assert {k: v[1] for k, v in got.items()} == {
+        "a": b"A" * 600,
+        "b": b"B" * 1000,
+        "c": b"C" * 1400,
+        "d": b"D" * 200,
+    }
+    assert len({f for f, _raw in got.values()}) == 2
+    index = json.loads((out / "model.safetensors.index.json").read_text())
+    assert index["weight_map"] == {k: v[0] for k, v in got.items()}
+    assert index["metadata"]["total_size"] == 3200
+    assert (out / "config.json").exists() and (out / "sub" / "x.json").exists()
+    assert not (tmp_path / "out.partial").exists()
+
+
+def test_models_with_big_files_wait_for_pieces(agent, monkeypatch, tmp_path):
+    root = str(tmp_path / "models")
+    snap = _big_model(tmp_path)
+    _snapshot(tmp_path / "models", "acme/small", ["config.json", "m.safetensors"])
+    monkeypatch.setattr(agent, "BIG_SHARD_GIB", 1100 / 2**30)
+    assert agent.to_reshard(root) == ["google/big"]
+    out = tmp_path / "models" / "resharded" / "google--big" / "a"
+    agent.reshard(str(snap), str(out), piece=1600)
+    assert agent.to_reshard(root) == []
+    assert agent.resharded_dir("google/big", root) == str(out)
+
+
+def test_pieces_are_served_with_fastsafetensors(agent, monkeypatch, tmp_path):
+    snap = _big_model(tmp_path)
+    monkeypatch.setattr(agent, "BIG_SHARD_GIB", 1100 / 2**30)
+    out = tmp_path / "models" / "resharded" / "google--big" / "a"
+    agent.reshard(str(snap), str(out), piece=1600)
+    args, _env = _command(agent, monkeypatch, tmp_path, "google/big")
+    assert "/root/.cache/huggingface/resharded/google--big/a" in args
+    assert args[args.index("--served-model-name") + 1] == "google/big"
+    assert args[args.index("--load-format") + 1] == "fastsafetensors"
+
+
+def test_pieces_of_models_gone_are_removed(agent, tmp_path):
+    root = tmp_path / "models"
+    _big_model(tmp_path)
+    kept = root / "resharded" / "google--big" / "a"
+    gone = root / "resharded" / "google--big" / "old"
+    half = root / "resharded" / "google--big" / "a.partial"
+    for d in (kept, gone, half):
+        d.mkdir(parents=True)
+    assert sorted(agent.stale_reshards(str(root))) == sorted([str(gone), str(half)])
+
+
+def test_nothing_is_rewritten_while_a_model_starts(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    looked = []
+    monkeypatch.setattr(agent, "to_reshard", lambda root: looked.append(root) or [])
+    bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1"})
+    bot.shown["spark-s7-model"] = 10
+    bot.split_big()
+    assert looked == []
+    bot.shown.clear()
+    bot.split_big()
+    assert len(looked) == 1
+
+
+def test_out_of_memory_takes_a_session_first(agent, monkeypatch, tmp_path):
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
+    assert args[args.index("--oom-score-adj") + 1] == "1000"
+
+
+def test_gguf_has_no_load_format(agent, monkeypatch, tmp_path):
+    args, _env = _command(agent, monkeypatch, tmp_path, "acme/Next-GGUF:Q4_K_M")
+    assert "--load-format" not in args
+
+
+def test_what_vllm_compiles_is_kept_on_the_machine(agent, monkeypatch, tmp_path):
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    models = tmp_path / "models"
+    assert f"{models}/compile-cache/vllm:/root/.cache/vllm" in mounts
+    assert f"{models}/compile-cache/triton:/root/.triton" in mounts
+    assert f"{models}:/root/.cache/huggingface" in mounts
+
+
+def test_a_downloaded_model_does_not_ask_the_hub(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "cached_models", lambda *a: ["Qwen/Qwen3-8B"])
+    _args, env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
+    assert env["HF_HUB_OFFLINE"] == "1"
+    _args, env = _command(agent, monkeypatch, tmp_path, "acme/new")
+    assert "HF_HUB_OFFLINE" not in env
+
+
+def test_a_downloaded_gguf_does_not_ask_the_hub(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "cached_models", lambda *a: ["acme/M-GGUF:Q8_0"])
+    _args, env = _command(agent, monkeypatch, tmp_path, "acme/M-GGUF:Q8_0")
+    assert env["LLAMA_ARG_OFFLINE"] == "1"
+    _args, env = _command(agent, monkeypatch, tmp_path, "acme/M-GGUF:Q4_0")
+    assert "LLAMA_ARG_OFFLINE" not in env
+
+
+TRACEBACK = """Loading fastsafetensors checkpoint shards:   0% Completed | 0/2
+(EngineCore pid=318) Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/vllm/model_executor/model_loader/weight_utils.py", line 790, in fastsafetensors_weights_iterator
+  File "/usr/local/lib/python3.12/dist-packages/fastsafetensors/loader.py", line 88, in copy_files_to_device
+RuntimeError: unsupported dtype
+"""
+WARNING = (
+    "/usr/local/lib/python3.12/dist-packages/fastsafetensors/copier/gds.py:253: "
+    "UserWarning: GDS device node /dev/nvidia-fs0 not found\n"
+    "Loading fastsafetensors checkpoint shards: 100% Completed | 3/3\n"
+    "torch.OutOfMemoryError: CUDA out of memory\n"
+)
+
+
+def test_a_failure_in_fastsafetensors_is_told_apart(agent):
+    assert agent.fast_load_failed(TRACEBACK)
+    assert not agent.fast_load_failed(WARNING)
+
+
+def test_what_fastsafetensors_cannot_read_starts_again_plainly(
+    agent, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        return 0, TRACEBACK if args[0] == "logs" else ""
+
+    monkeypatch.setattr(agent, "docker", fake)
+    bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1"})
+    session = _session()
+    out = bot.report(session, {"spark-s7-model": (7, False)})
+    assert out["model"] == "starting"
+    assert ("rm", "-f", "spark-s7-model") in calls
+    assert "Qwen/Qwen3-8B" in bot.plain
+    assert agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1"}).plain == {
+        "Qwen/Qwen3-8B"
+    }
+    _snapshot(tmp_path, "Qwen/Qwen3-8B", ["config.json", "m.safetensors"])
+    kind, args = agent.model_command(session, "32768", str(tmp_path), fast=False)
+    assert "--load-format" not in args
+    assert "--safetensors-load-strategy" in args
+    # Once plain, a second failure is shown as it is.
+    out = bot.report(session, {"spark-s7-model": (7, False)})
+    assert out["model"] == "failed"
+
+
+# -- what goes wrong, for the admin -------------------------------------------
+
+MAMBA = (
+    "loading weights\n"
+    "ValueError: max_num_seqs (256) exceeds available Mamba cache blocks (233)\n"
+)
+
+
+def _bot(agent, monkeypatch, tmp_path, logs=MAMBA, run=(0, "")):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "almacen"))
+    monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
+    monkeypatch.setattr(agent.os, "chown", lambda *a: None)
+
+    def fake(*args, **kwargs):
+        if args[0] == "logs":
+            return 0, logs
+        if args[0] == "run":
+            return run
+        return 0, ""
+
+    monkeypatch.setattr(agent, "docker", fake)
+    bot = agent.Agent(
+        {
+            "SPARK_SESSIONS_ADDRESS": "10.0.0.1",
+            "SPARK_SESSIONS_URL": "http://p/sessions/api/node/1",
+        }
+    )
+    bot.plain.add("Qwen/Qwen3-8B")
+    return bot
+
+
+def test_a_model_that_dies_is_told_once(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    for _ in range(3):
+        out = bot.report(_session(), {"spark-s7-model": (7, False)})
+        assert out["model"] == "failed"
+    assert len(bot.problems) == 1
+    p = bot.problems[0]
+    assert p["kind"] == "model" and p["id"] == 7 and p["model"] == "Qwen/Qwen3-8B"
+    assert "Mamba cache blocks" in p["summary"]
+    assert "loading weights" in p["detail"]
+    # Started again (a new container), a new failure is told again.
+    bot.remove("spark-s7-model")
+    bot.report(_session(), {"spark-s7-model": (7, False)})
+    assert len(bot.problems) == 1  # the same words within ten minutes
+    bot.last_told.clear()
+    bot.remove("spark-s7-model")
+    bot.report(_session(), {"spark-s7-model": (7, False)})
+    assert len(bot.problems) == 2
+
+
+def test_falling_back_to_the_plain_load_is_told(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path, logs=TRACEBACK)
+    bot.plain.clear()
+    bot.report(_session(), {"spark-s7-model": (7, False)})
+    assert [p["kind"] for p in bot.problems] == ["slow_load"]
+    assert "unsupported dtype" in bot.problems[0]["summary"]
+
+
+def test_a_container_docker_cannot_start_is_told(agent, monkeypatch, tmp_path):
+    bot = _bot(
+        agent,
+        monkeypatch,
+        tmp_path,
+        run=(125, "docker: Error response from daemon: no space left on device"),
+    )
+    bot.start("spark-s7-model", _session())
+    bot.start("spark-s7-lab", _session())
+    assert [p["kind"] for p in bot.problems] == ["start", "start"]
+    assert bot.problems[0]["summary"].startswith("spark-s7-model: ")
+    assert bot.problems[1]["summary"].startswith("spark-s7-lab: ")
+    assert "no space left" in bot.problems[0]["summary"]
+
+
+def test_a_home_that_could_not_be_kept_is_told(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    folder = tmp_path / "9"
+    (folder / "home").mkdir(parents=True)
+    (folder / "owner.json").write_text(json.dumps({"uid": 2001, "user": "ana"}))
+    (tmp_path / "almacen" / "ana").mkdir(parents=True)
+    monkeypatch.setattr(
+        bot,
+        "as_owner",
+        lambda *a, **k: (False, "rsync: write failed\nDisk quota exceeded\n"),
+    )
+    bot.saving.add(9)
+    bot.save_then_delete(9, str(folder))
+    assert bot.problems == [
+        {
+            "kind": "save",
+            "summary": "Disk quota exceeded",
+            "detail": "rsync: write failed\nDisk quota exceeded",
+            "id": 9,
+        }
+    ]
+    assert not folder.exists() and not bot.saved
+
+
+def test_a_model_that_cannot_be_rewritten_is_told(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+
+    def broken(snap, out):
+        raise OSError("disk read error")
+
+    monkeypatch.setattr(agent, "reshard", broken)
+    monkeypatch.setattr(agent, "snapshot_dir", lambda *a: str(tmp_path / "snap"))
+    bot.split_one("google/gemma-4-31B-it")
+    p = bot.problems[0]
+    assert p["kind"] == "reshard" and p["model"] == "google/gemma-4-31B-it"
+    assert "disk read error" in p["summary"] and "Traceback" in p["detail"]
+
+
+def test_problems_go_with_the_report_and_are_forgotten_once_heard(
+    agent, monkeypatch, tmp_path
+):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "cached_models", lambda *a: [])
+    for n in range(agent.MAX_PROBLEMS + 10):
+        bot.problem("agent", f"boom {n}")
+    assert len(bot.problems) == agent.MAX_PROBLEMS
+    assert bot.problems[0]["summary"] == "boom 10"  # the oldest go first
+    sent = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"sessions": []}'
+
+    def post(req, timeout):
+        sent.append(json.loads(req.data))
+        return Answer()
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", post)
+    bot.talk([])
+    assert len(sent[0]["problems"]) == agent.PROBLEMS_PER_REPORT
+    assert len(bot.problems) == agent.MAX_PROBLEMS - agent.PROBLEMS_PER_REPORT
+
+    def down(req, timeout):
+        raise OSError("portal down")
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", down)
+    with pytest.raises(OSError):
+        bot.talk([])
+    assert len(bot.problems) == agent.MAX_PROBLEMS - agent.PROBLEMS_PER_REPORT
+
+
+def test_a_model_server_takes_few_requests_at_once(agent, tmp_path):
+    _snapshot(tmp_path, "Qwen/Qwen3-8B", ["config.json", "m.safetensors"])
+    kind, args = agent.model_command(_session(), "32768", str(tmp_path))
+    assert kind == "vllm"
+    assert args[args.index("--max-num-seqs") + 1] == "32"
+    session = dict(_session(), model="unsloth/Qwen3-8B-GGUF:Q4_K_M")
+    kind, args = agent.model_command(session, "32768", str(tmp_path))
+    assert kind == "llama" and "--max-num-seqs" not in args

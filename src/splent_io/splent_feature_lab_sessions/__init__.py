@@ -45,6 +45,23 @@ def init_feature(app):
         order=20,
         match="lab_sessions.",
     )
+    # What went wrong on the machines, with how many the admin has not seen.
+    register_menu_item(
+        "lab_sessions_incidents",
+        _l("Incidents"),
+        endpoint="lab_sessions.admin_incidents",
+        icon="alert-triangle",
+        section="admin",
+        order=18,
+        badge=_unreviewed,
+        match="lab_sessions.admin_",
+    )
+
+
+def _unreviewed():
+    from splent_io.splent_feature_lab_sessions.services import unreviewed_incidents
+
+    return unreviewed_incidents()
 
 
 def inject_context_vars(app):

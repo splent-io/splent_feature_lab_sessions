@@ -17,14 +17,19 @@ from flask import (
 )
 from flask_babel import gettext as _
 from flask_login import current_user, login_required
+from splent_framework.decorators.decorators import role_required
 from splent_framework.managers.csrf_manager import exempt
+from splent_framework.roles import ADMIN_ROLES
 from splent_framework.services.service_locator import service_proxy
 
 from splent_io.splent_feature_lab_sessions import lab_sessions_bp
 from splent_io.splent_feature_lab_sessions.services import (
     api_key,
+    incidents,
     is_embedding,
     record_cache,
+    record_incidents,
+    review_incidents,
     resumed_from,
     saved_folder,
     saved_ids,
@@ -331,4 +336,29 @@ def agent(node):
             record_cache(node, payload.get("cached"))
         if isinstance(payload, dict) and payload.get("saved"):
             sessions.record_saved(node, payload.get("saved"))
+        if isinstance(payload, dict) and payload.get("problems"):
+            record_incidents(node, payload.get("problems"))
     return _no_store(jsonify(sessions=sessions.wanted(node)))
+
+
+# -- admin -------------------------------------------------------------------
+
+
+@lab_sessions_bp.route("/sessions/admin/incidents", methods=["GET"])
+@role_required(*ADMIN_ROLES)
+def admin_incidents():
+    """What went wrong on the machines, newest first."""
+    return render_template(
+        "lab_sessions/admin_incidents.html", incidents=incidents(), **_helpers()
+    )
+
+
+@lab_sessions_bp.route("/sessions/admin/incidents/reviewed", methods=["POST"])
+@role_required(*ADMIN_ROLES)
+def admin_incidents_reviewed():
+    from splent_io.splent_feature_reservations.forms import ActionForm
+
+    if not ActionForm().validate_on_submit():
+        abort(400)
+    review_incidents()
+    return redirect(url_for("lab_sessions.admin_incidents"))

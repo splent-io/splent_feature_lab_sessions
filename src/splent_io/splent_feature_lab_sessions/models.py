@@ -89,3 +89,37 @@ class SessionResume(db.Model):
 
     def __repr__(self):
         return f"SessionResume<{self.reservation_id} from {self.from_id}>"
+
+
+#: What went wrong, as the agents name it.
+INCIDENT_KINDS = (
+    "model",  # the model's server died while starting or running
+    "slow_load",  # the fast load failed and the model was loaded plainly
+    "start",  # docker could not start a container
+    "save",  # the home could not be kept in the owner's storage
+    "reshard",  # a big model could not be rewritten in small files
+    "agent",  # the agent itself failed a round
+)
+
+
+class LabIncident(db.Model):
+    """Something that went wrong on a machine, as its agent reported it, for
+    the admin to look at. Kept after the booking is gone (no foreign key)."""
+
+    __tablename__ = "lab_incident"
+
+    id = db.Column(db.Integer, primary_key=True)
+    at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    node = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(20), nullable=False)
+    reservation_id = db.Column(db.Integer, nullable=True)
+    #: Who had the booking, as it was then.
+    email = db.Column(db.String(256), nullable=True)
+    model = db.Column(db.String(200), nullable=True)
+    summary = db.Column(db.String(300), nullable=False, default="")
+    #: The last lines of the log, if any.
+    detail = db.Column(db.Text, nullable=False, default="")
+    reviewed_at = db.Column(db.DateTime, nullable=True, index=True)
+
+    def __repr__(self):
+        return f"LabIncident<{self.id} {self.node} {self.kind}>"

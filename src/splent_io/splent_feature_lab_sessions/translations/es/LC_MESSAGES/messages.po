@@ -679,3 +679,42 @@ msgstr "Arrancando el modelo…"
 #~ " archivos de más de 2 GB) y "
 #~ "se borra de la máquina."
 
+
+msgid "Incidents"
+msgstr "Incidencias"
+
+msgid "Model failed"
+msgstr "Modelo caído"
+
+msgid "Slow load"
+msgstr "Carga lenta"
+
+msgid "Did not start"
+msgstr "No arrancó"
+
+msgid "Not saved"
+msgstr "Sin guardar"
+
+msgid "Not rewritten"
+msgstr "Sin trocear"
+
+msgid "Agent"
+msgstr "Agente"
+
+msgid "Type"
+msgstr "Tipo"
+
+msgid "Person"
+msgstr "Persona"
+
+msgid "What happened"
+msgstr "Qué pasó"
+
+msgid "Log"
+msgstr "Registro"
+
+msgid "Mark all as reviewed"
+msgstr "Marcar todo como revisado"
+
+msgid "None."
+msgstr "Ninguna."

@@ -17,7 +17,7 @@ there is nothing to store and nothing to leak from the database.
 import hashlib
 import hmac
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import current_app
 from splent_framework.db import db
@@ -28,7 +28,9 @@ from splent_io.splent_feature_lab_sessions.models import (
     READY,
     STARTING,
     STATES,
+    INCIDENT_KINDS,
     CachedModel,
+    LabIncident,
     LabSession,
     SavedSession,
     SessionResume,
@@ -486,3 +488,79 @@ __all__ = [
     "console_token",
     "ports",
 ]
+
+
+# -- incidents -------------------------------------------------------------
+
+#: How many incidents one report may bring, and how long they are kept.
+INCIDENTS_PER_REPORT = 20
+INCIDENT_DAYS = 90
+INCIDENT_DETAIL = 8000
+
+
+def _printable(value, size: int, lines: bool = False) -> str:
+    keep = ("\n", "\t") if lines else ()
+    text = "".join(ch for ch in str(value or "") if ch.isprintable() or ch in keep)
+    return text[-size:] if lines else text[:size]
+
+
+def record_incidents(node: int, problems) -> int:
+    """Keep what went wrong on ``node``, as its agent lists it: each a dict
+    with kind, summary and, if any, detail (the last lines of a log), id
+    (the booking) and model. Returns how many it kept; drops the old ones."""
+    from splent_io.splent_feature_reservations.models import Reservation
+
+    if not isinstance(problems, list):
+        return 0
+    kept = 0
+    for problem in problems[:INCIDENTS_PER_REPORT]:
+        if not isinstance(problem, dict) or problem.get("kind") not in INCIDENT_KINDS:
+            continue
+        reservation_id = _bounded(problem.get("id"), 0, 2**31 - 1) or None
+        booking = (
+            db.session.get(Reservation, reservation_id) if reservation_id else None
+        )
+        model = _printable(problem.get("model"), 200) or (
+            booking.model if booking else ""
+        )
+        db.session.add(
+            LabIncident(
+                node=node,
+                kind=problem["kind"],
+                reservation_id=reservation_id,
+                email=booking.user.email if booking and booking.user else None,
+                model=model or None,
+                summary=_printable(problem.get("summary"), 300),
+                detail=_printable(problem.get("detail"), INCIDENT_DETAIL, lines=True),
+            )
+        )
+        kept += 1
+    if kept:
+        LabIncident.query.filter(
+            LabIncident.at < utcnow() - timedelta(days=INCIDENT_DAYS)
+        ).delete(synchronize_session=False)
+    db.session.commit()
+    return kept
+
+
+def incidents(limit: int = 500) -> list[LabIncident]:
+    return (
+        LabIncident.query.order_by(LabIncident.at.desc(), LabIncident.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+
+def unreviewed_incidents() -> int:
+    return (
+        _quiet(LabIncident.query.filter(LabIncident.reviewed_at.is_(None)).count) or 0
+    )
+
+
+def review_incidents() -> int:
+    """Mark every incident not looked at yet as looked at."""
+    done = LabIncident.query.filter(LabIncident.reviewed_at.is_(None)).update(
+        {LabIncident.reviewed_at: utcnow()}, synchronize_session=False
+    )
+    db.session.commit()
+    return done
