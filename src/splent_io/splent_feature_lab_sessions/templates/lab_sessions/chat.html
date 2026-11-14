@@ -4,26 +4,79 @@
 
 {% block content %}
 <style nonce="{{ csp_nonce() }}">
-.lc-page { max-width: 52rem; }
-.lc { display: flex; flex-direction: column; height: calc(100vh - 11rem); min-height: 24rem; }
-.lc-log { flex: 1; overflow-y: auto; border: 1px solid var(--s-border, #dfe3ea); border-radius: .6rem; background: var(--s-surface, #fff); padding: 1rem; }
-.lc-msg { margin-bottom: 1rem; }
-.lc-msg b { display: block; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--s-text-muted, #5d6b82); margin-bottom: .2rem; }
-.lc-msg div { white-space: pre-wrap; word-wrap: break-word; line-height: 1.5; }
-.lc-msg.user div { color: var(--s-text, #1d2433); font-weight: 500; }
-.lc-msg .lc-think { font-size: .8rem; color: var(--s-text-muted, #5d6b82); margin-bottom: .4rem; }
-.lc-msg .lc-think summary { cursor: pointer; font-style: italic; }
-.lc-msg .lc-think div { border-left: 2px solid var(--s-border, #dfe3ea); padding-left: .6rem; margin-top: .3rem; }
-.lc-msg .lc-error { color: var(--s-danger, #c8323c); }
-.lc-form { display: flex; gap: .5rem; margin-top: .75rem; }
-.lc-form textarea { flex: 1; resize: none; }
-.lc-empty { color: var(--s-text-muted, #5d6b82); text-align: center; margin-top: 3rem; }
+.lc-page { max-width: 52rem; margin: 0 auto; }
+.lc-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: .5rem 1rem; margin-bottom: .5rem; }
+.lc-top h1 { margin: 0; overflow-wrap: anywhere; }
+.lc { position: relative; display: flex; flex-direction: column; height: calc(100dvh - 12.5rem); min-height: 24rem; }
+.lc-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem .25rem 1.5rem; }
+.lc-empty { color: var(--s-text-muted, #5d6b82); text-align: center; margin: 22vh 0 0; font-size: 1.05rem; }
+.lc-msg { margin: 0 0 1.4rem; }
+.lc-msg.user { display: flex; justify-content: flex-end; }
+.lc-msg.user .lc-text { max-width: min(80%, 38rem); background: var(--s-subtle, #f1f3f5); border-radius: 1.2rem; padding: .6rem 1rem; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.lc-msg.assistant { display: flex; gap: .75rem; align-items: flex-start; }
+.lc-avatar { flex: none; width: 1.9rem; height: 1.9rem; border-radius: 50%; display: grid; place-items: center; background: var(--s-primary-soft, #eef4ff); color: var(--s-primary, #0061eb); margin-top: .1rem; }
+.lc-body { flex: 1; min-width: 0; }
+.lc-tools { display: flex; gap: .25rem; margin-top: .35rem; min-height: 1.9rem; }
+.lc-icon { border: 0; background: none; color: var(--s-text-muted, #5d6b82); border-radius: .4rem; padding: .3rem .4rem; line-height: 1; display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; }
+.lc-icon:hover, .lc-icon:focus-visible { background: var(--s-subtle, #f1f3f5); color: var(--s-text, #1d2433); }
+.lc-error { color: var(--s-danger, #c8323c); }
+.lc-stopped { color: var(--s-text-muted, #5d6b82); font-size: .85rem; font-style: italic; }
+/* Thinking out loud, folded away. */
+.lc-think { margin-bottom: .5rem; font-size: .88rem; }
+.lc-think summary { cursor: pointer; color: var(--s-text-muted, #5d6b82); list-style: none; display: inline-flex; align-items: center; gap: .35rem; }
+.lc-think summary::-webkit-details-marker { display: none; }
+.lc-think summary::after { content: ''; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: -.2rem 0 0 .15rem; transition: transform .15s; }
+.lc-think[open] summary::after { transform: rotate(225deg); margin-top: .2rem; }
+.lc-think.live summary { background: linear-gradient(90deg, var(--s-text-muted, #5d6b82) 30%, var(--s-text, #1d2433) 50%, var(--s-text-muted, #5d6b82) 70%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: lc-shine 1.6s linear infinite; }
+.lc-think > div { border-left: 2px solid var(--s-border, #dfe3ea); padding: .1rem 0 .1rem .8rem; margin-top: .4rem; color: var(--s-text-muted, #5d6b82); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+@keyframes lc-shine { to { background-position: -200% 0; } }
+.lc-dots { display: inline-flex; gap: .3rem; padding: .7rem 0; }
+.lc-dots i { width: .45rem; height: .45rem; border-radius: 50%; background: var(--s-text-muted, #5d6b82); animation: lc-dot 1.2s infinite ease-in-out; }
+.lc-dots i:nth-child(2) { animation-delay: .15s; }
+.lc-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes lc-dot { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+/* The answer, as Markdown. */
+.lc-md { line-height: 1.65; overflow-wrap: anywhere; }
+.lc-md > :first-child { margin-top: 0; }
+.lc-md > :last-child { margin-bottom: 0; }
+.lc-md p, .lc-md ul, .lc-md ol, .lc-md blockquote, .lc-md .lc-code, .lc-md .lc-table { margin: 0 0 .85rem; }
+.lc-md h3, .lc-md h4, .lc-md h5, .lc-md h6 { font-weight: 700; margin: 1.3rem 0 .5rem; line-height: 1.3; }
+.lc-md h3 { font-size: 1.25rem; } .lc-md h4 { font-size: 1.1rem; } .lc-md h5, .lc-md h6 { font-size: 1rem; }
+.lc-md ul, .lc-md ol { padding-left: 1.5rem; }
+.lc-md li { margin: .2rem 0; }
+.lc-md li > ul, .lc-md li > ol { margin: .2rem 0 0; }
+.lc-md blockquote { border-left: 3px solid var(--s-border, #dfe3ea); padding-left: .9rem; color: var(--s-text-muted, #5d6b82); }
+.lc-md hr { border: 0; border-top: 1px solid var(--s-border, #dfe3ea); margin: 1.2rem 0; }
+.lc-md a { color: var(--s-primary, #0061eb); }
+.lc-md :not(pre) > code { font-size: .87em; background: var(--s-subtle, #f1f3f5); border-radius: .3rem; padding: .1rem .35rem; color: inherit; }
+.lc-code { border-radius: .6rem; overflow: hidden; background: #0f1724; color: #e6edf3; }
+.lc-code-head { display: flex; justify-content: space-between; align-items: center; padding: .3rem .4rem .3rem .9rem; background: #1b2535; font-size: .75rem; color: #9fb0c6; }
+.lc-code-head .lc-icon { color: #9fb0c6; }
+.lc-code-head .lc-icon:hover, .lc-code-head .lc-icon:focus-visible { background: #2a3649; color: #fff; }
+.lc-code pre { margin: 0; padding: .85rem 1rem; overflow-x: auto; font-size: .85rem; line-height: 1.5; }
+.lc-code code { color: inherit; background: none; white-space: pre; }
+.lc-table { overflow-x: auto; }
+.lc-table table { border-collapse: collapse; font-size: .92rem; }
+.lc-table th, .lc-table td { border: 1px solid var(--s-border, #dfe3ea); padding: .4rem .7rem; }
+.lc-table th { background: var(--s-subtle, #f1f3f5); font-weight: 600; }
+/* Writing box. */
+.lc-form { position: relative; border: 1px solid var(--s-border, #dfe3ea); border-radius: 1.4rem; background: var(--s-surface, #fff); box-shadow: 0 2px 12px rgba(16, 24, 40, .06); padding: .5rem .5rem .5rem 1.1rem; display: flex; align-items: flex-end; gap: .5rem; }
+.lc-form:focus-within { border-color: var(--s-primary, #0061eb); }
+.lc-form textarea { flex: 1; border: 0; outline: 0; resize: none; background: none; padding: .45rem 0; line-height: 1.5; max-height: 12rem; color: inherit; }
+.lc-send { flex: none; width: 2.3rem; height: 2.3rem; border-radius: 50%; border: 0; background: var(--s-text, #1d2433); color: #fff; display: grid; place-items: center; }
+.lc-send:disabled { opacity: .3; }
+.lc-send .lc-stop-icon { display: none; }
+.lc.busy .lc-send .lc-stop-icon { display: block; }
+.lc.busy .lc-send .lc-send-icon { display: none; }
+.lc-down { position: absolute; left: 50%; bottom: 5.2rem; transform: translateX(-50%); width: 2.2rem; height: 2.2rem; border-radius: 50%; border: 1px solid var(--s-border, #dfe3ea); background: var(--s-surface, #fff); color: var(--s-text, #1d2433); box-shadow: 0 2px 8px rgba(16, 24, 40, .12); display: grid; place-items: center; }
+.lc-down[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .lc-think.live summary, .lc-dots i { animation: none; } }
 </style>
 
 <div class="lc-page">
-<div class="d-flex flex-wrap align-items-end justify-content-between gap-2 mb-3">
+<div class="lc-top">
   <div>
-    <h1 class="h3 mb-0"><b>{{ reservation.model }}</b></h1>
+    <h1 class="h4"><b>{{ reservation.model }}</b></h1>
     <span class="text-muted small">{{ _('until %(time)s', time=pretty(reservation.end, false)) }}</span>
   </div>
   <div class="d-flex gap-2">
@@ -33,10 +86,16 @@
 </div>
 
 <div class="lc" id="lc" data-model="{{ reservation.model }}" data-key="{{ api_key }}">
-  <div class="lc-log" id="lc-log"><p class="lc-empty" id="lc-empty">{{ _('Ask the model anything.') }}</p></div>
+  <div class="lc-log" id="lc-log" role="log" aria-live="polite"><p class="lc-empty" id="lc-empty">{{ _('Ask the model anything.') }}</p></div>
+  <button class="lc-down" type="button" id="lc-down" hidden aria-label="{{ _('Go to the latest message') }}" title="{{ _('Go to the latest message') }}">
+    <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/></svg>
+  </button>
   <form class="lc-form" id="lc-form">
-    <textarea class="form-control" id="lc-input" rows="2" placeholder="{{ _('Write a message') }}"></textarea>
-    <button class="btn btn-primary" type="submit" id="lc-send">{{ _('Send') }}</button>
+    <textarea id="lc-input" rows="1" placeholder="{{ _('Write a message') }}" aria-label="{{ _('Write a message') }}"></textarea>
+    <button class="lc-send" type="submit" id="lc-send" aria-label="{{ _('Send') }}" title="{{ _('Send') }}" disabled>
+      <svg class="lc-send-icon" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>
+      <svg class="lc-stop-icon" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>
+    </button>
   </form>
 </div>
 </div>
@@ -49,23 +108,174 @@
   if (!root) return;
   var log = document.getElementById('lc-log'), input = document.getElementById('lc-input');
   var send = document.getElementById('lc-send'), form = document.getElementById('lc-form');
-  var T = {you: {{ _('You')|tojson }}, model: {{ _('Model')|tojson }}, thinking: {{ _('Thinking…')|tojson }}, reasoning: {{ _('How it thought it through')|tojson }},
+  var down = document.getElementById('lc-down');
+  var T = {you: {{ _('You')|tojson }}, model: {{ _('Model')|tojson }}, send: {{ _('Send')|tojson }}, stop: {{ _('Stop')|tojson }},
+           thinking: {{ _('Thinking…')|tojson }}, thought: {{ _('Thought for %(seconds)s s', seconds='%(s)s')|tojson }},
+           reasoning: {{ _('How it thought it through')|tojson }}, copy: {{ _('Copy')|tojson }}, copied: {{ _('Copied')|tojson }},
+           code: {{ _('Code')|tojson }}, stopped: {{ _('Stopped.')|tojson }}, empty: {{ _('Ask the model anything.')|tojson }},
            failed: {{ _('The model did not answer: %(why)s', why='%(why)s')|tojson }}};
-  var history = [], busy = false;
+  var COPY_ICON = '<svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg>';
+  var MODEL_ICON = '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M8 0l1.6 5.1L15 6.6l-4.4 2.9L11.9 15 8 11.6 4.1 15l1.3-5.5L1 6.6l5.4-1.5z"/></svg>';
+  var history = [], busy = false, controller = null, reader = null, halted = false, round = 0;
 
-  function bubble(who, cls) {
-    var empty = document.getElementById('lc-empty');
-    if (empty) empty.remove();
-    var box = document.createElement('div');
-    box.className = 'lc-msg ' + cls;
-    var name = document.createElement('b'); name.textContent = who; box.appendChild(name);
-    log.appendChild(box);
-    return box;
+  /* ---- The chat fills the window, never the page. ---- */
+  function fit() {
+    var top = root.getBoundingClientRect().top + window.scrollY;
+    root.style.height = Math.max(384, window.innerHeight - top - 24) + 'px';
+    var over = document.documentElement.scrollHeight - window.innerHeight;
+    if (over > 0) root.style.height = Math.max(384, root.offsetHeight - over) + 'px';
   }
-  function part(box, cls) {
-    var el = document.createElement('div'); if (cls) el.className = cls; box.appendChild(el); return el;
+  fit();
+  window.addEventListener('resize', function () { var b = atBottom(); fit(); if (b) log.scrollTop = log.scrollHeight; });
+
+  /* ---- Scroll: follow the bottom only while the reader is there. ---- */
+  var stick = true;
+  function atBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 60; }
+  function follow() { if (stick) log.scrollTop = log.scrollHeight; down.hidden = stick || atBottom(); }
+  log.addEventListener('scroll', function () { stick = atBottom(); down.hidden = stick; });
+  down.addEventListener('click', function () { stick = true; log.scrollTo({top: log.scrollHeight, behavior: 'smooth'}); down.hidden = true; });
+
+  /* ---- Markdown: everything escaped first, then a small, safe subset. ---- */
+  function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function inline(s) {
+    var codes = [];
+    s = s.replace(/`([^`\n]+)`/g, function (m, c) { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+    s = esc(s);
+    s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+    s = s.replace(/\*\*(?=\S)([^\n]*?\S)\*\*/g, '<strong>$1</strong>').replace(/(^|\W)__(?=\S)([^\n]*?\S)__(?=\W|$)/g, '$1<strong>$2</strong>');
+    s = s.replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)/g, '$1<em>$2</em>').replace(/(^|\W)_(?=\S)([^_\n]*?\S)_(?=\W|$)/g, '$1<em>$2</em>');
+    s = s.replace(/~~(?=\S)([^\n]*?\S)~~/g, '<del>$1</del>');
+    return s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return '<code>' + esc(codes[+i]) + '</code>'; });
   }
-  function scroll() { log.scrollTop = log.scrollHeight; }
+  var LI = /^( *)([-*+]|\d{1,9}[.)])\s+(.*)$/, FENCE = /^ *(```+|~~~+)\s*([^\s`]*)/;
+  var HR = /^ {0,3}([-*_])( *\1){2,} *$/, SEP = /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/;
+  function indent(l) { return l.match(/^ */)[0].length; }
+  function cells(l) { return l.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(function (c) { return c.trim().replace(/\\\|/g, '|'); }); }
+  function starts(lines, i) {
+    var l = lines[i];
+    return FENCE.test(l) || /^ {0,3}#{1,6}\s/.test(l) || HR.test(l) || /^ {0,3}>/.test(l) || LI.test(l) ||
+      (l.indexOf('|') >= 0 && i + 1 < lines.length && SEP.test(lines[i + 1]) && lines[i + 1].indexOf('-') >= 0);
+  }
+  function code(text, lang) {
+    return '<div class="lc-code"><div class="lc-code-head"><span>' + esc(lang || T.code) + '</span>' +
+      '<button type="button" class="lc-icon" data-copy-code>' + COPY_ICON + '<span>' + esc(T.copy) + '</span></button></div>' +
+      '<pre><code>' + esc(text) + '</code></pre></div>';
+  }
+  function list(lines, i, out) {
+    var m = lines[i].match(LI), ind = m[1].length, ordered = /\d/.test(m[2]), items = [];
+    var start = ordered ? parseInt(m[2], 10) : 1;
+    while (i < lines.length) {
+      if (!lines[i].trim()) {
+        var j = i + 1; while (j < lines.length && !lines[j].trim()) j++;
+        var n = j < lines.length && lines[j].match(LI);
+        if (n && n[1].length === ind && /\d/.test(n[2]) === ordered) { i = j; continue; }
+        break;
+      }
+      m = lines[i].match(LI);
+      if (!m || m[1].length !== ind || /\d/.test(m[2]) !== ordered) break;
+      var inner = ind + m[2].length + 1, body = [m[3]];
+      i++;
+      while (i < lines.length) {
+        var l = lines[i];
+        if (!l.trim()) {
+          var k = i + 1; while (k < lines.length && !lines[k].trim()) k++;
+          if (k < lines.length && indent(lines[k]) > ind) { for (; i < k; i++) body.push(''); continue; }
+          break;
+        }
+        if (indent(l) > ind) { body.push(l.replace(new RegExp('^ {0,' + inner + '}'), '')); i++; continue; }
+        if (starts(lines, i)) break;
+        body.push(l); i++;
+      }
+      var html = blocks(body.join('\n'));
+      var tight = html.match(/^<p>([\s\S]*?)<\/p>([\s\S]*)$/);
+      if (tight && tight[1].indexOf('<p>') < 0 && !/<p>/.test(tight[2])) html = tight[1] + tight[2];
+      items.push('<li>' + html + '</li>');
+    }
+    out.push(ordered ? '<ol' + (start !== 1 ? ' start="' + start + '"' : '') + '>' + items.join('') + '</ol>' : '<ul>' + items.join('') + '</ul>');
+    return i;
+  }
+  function blocks(src) {
+    var lines = src.replace(/\r/g, '').replace(/\t/g, '    ').split('\n'), out = [], i = 0, m;
+    while (i < lines.length) {
+      var line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      if ((m = line.match(FENCE))) {
+        var fence = m[1], buf = []; i++;
+        while (i < lines.length && lines[i].trim().indexOf(fence) !== 0) buf.push(lines[i++]);
+        i++;
+        out.push(code(buf.join('\n'), m[2])); continue;
+      }
+      if ((m = line.match(/^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/))) {
+        var h = Math.min(6, m[1].length + 2);
+        out.push('<h' + h + '>' + inline(m[2]) + '</h' + h + '>'); i++; continue;
+      }
+      if (HR.test(line)) { out.push('<hr>'); i++; continue; }
+      if (/^ {0,3}>/.test(line)) {
+        var q = [];
+        while (i < lines.length && lines[i].trim() && (/^ {0,3}>/.test(lines[i]) || !starts(lines, i))) q.push(lines[i++].replace(/^ {0,3}> ?/, ''));
+        out.push('<blockquote>' + blocks(q.join('\n')) + '</blockquote>'); continue;
+      }
+      if (LI.test(line)) { i = list(lines, i, out); continue; }
+      if (line.indexOf('|') >= 0 && i + 1 < lines.length && SEP.test(lines[i + 1]) && lines[i + 1].indexOf('-') >= 0) {
+        var head = cells(line), align = cells(lines[i + 1]).map(function (c) {
+          return /^:-+:$/.test(c) ? 'center' : /-+:$/.test(c) ? 'right' : /^:-/.test(c) ? 'left' : '';
+        });
+        var td = function (tag, c, k) { return '<' + tag + (align[k] ? ' style="text-align:' + align[k] + '"' : '') + '>' + inline(c) + '</' + tag + '>'; };
+        var t = '<div class="lc-table"><table><thead><tr>' + head.map(function (c, k) { return td('th', c, k); }).join('') + '</tr></thead><tbody>';
+        i += 2;
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') >= 0) {
+          t += '<tr>' + cells(lines[i]).slice(0, head.length).map(function (c, k) { return td('td', c, k); }).join('') + '</tr>'; i++;
+        }
+        out.push(t + '</tbody></table></div>'); continue;
+      }
+      var p = [line]; i++;
+      while (i < lines.length && lines[i].trim() && !starts(lines, i)) p.push(lines[i++]);
+      out.push('<p>' + p.map(function (l) { return inline(l.trim()); }).join('<br>') + '</p>');
+    }
+    return out.join('');
+  }
+
+  /* ---- Messages. ---- */
+  function clearEmpty() { var e = document.getElementById('lc-empty'); if (e) e.remove(); }
+  function hidden(text) { var s = document.createElement('span'); s.className = 'visually-hidden'; s.textContent = text + ': '; return s; }
+  function userMsg(text) {
+    clearEmpty();
+    var box = document.createElement('div'); box.className = 'lc-msg user';
+    var t = document.createElement('div'); t.className = 'lc-text'; t.appendChild(hidden(T.you)); t.appendChild(document.createTextNode(text));
+    box.appendChild(t); log.appendChild(box);
+  }
+  function copyButton(get) {
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'lc-icon';
+    b.innerHTML = COPY_ICON; b.title = T.copy; b.setAttribute('aria-label', T.copy);
+    b.addEventListener('click', function () { flash(b, get()); });
+    return b;
+  }
+  function flash(b, text) {
+    navigator.clipboard.writeText(text).then(function () {
+      var label = b.querySelector('span');
+      if (label) { label.textContent = T.copied; setTimeout(function () { label.textContent = T.copy; }, 1500); }
+      else { b.title = T.copied; b.setAttribute('aria-label', T.copied); setTimeout(function () { b.title = T.copy; b.setAttribute('aria-label', T.copy); }, 1500); }
+    });
+  }
+  log.addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-copy-code]');
+    if (b) flash(b, b.closest('.lc-code').querySelector('code').textContent);
+  });
+  function assistantMsg() {
+    var box = document.createElement('div'); box.className = 'lc-msg assistant';
+    var av = document.createElement('div'); av.className = 'lc-avatar'; av.innerHTML = MODEL_ICON;
+    var body = document.createElement('div'); body.className = 'lc-body'; body.appendChild(hidden(T.model));
+    var think = document.createElement('details'); think.className = 'lc-think live'; think.hidden = true;
+    var label = document.createElement('summary'); label.textContent = T.thinking; think.appendChild(label);
+    var thought = document.createElement('div'); think.appendChild(thought);
+    var dots = document.createElement('div'); dots.className = 'lc-dots'; dots.innerHTML = '<i></i><i></i><i></i>';
+    var out = document.createElement('div'); out.className = 'lc-md';
+    var tools = document.createElement('div'); tools.className = 'lc-tools';
+    body.append(think, dots, out, tools); box.append(av, body); log.appendChild(box);
+    return {think: think, label: label, thought: thought, dots: dots, out: out, tools: tools, body: body};
+  }
+
   // Models that think out loud put it in the content between <think> tags
   // when the server does not split it off: [reasoning, answer].
   function split(raw) {
@@ -76,24 +286,43 @@
     return [m[1].trim(), m[2] ? m[3].replace(/^\s+/, '') : ''];
   }
 
+  function setBusy(on) {
+    busy = on; root.classList.toggle('busy', on);
+    send.title = on ? T.stop : T.send; send.setAttribute('aria-label', send.title);
+    log.setAttribute('aria-busy', on ? 'true' : 'false');
+    send.disabled = !on && !input.value.trim();
+  }
+
   async function ask(text) {
-    busy = true; send.disabled = true;
+    controller = new AbortController(); halted = false;
+    var mine = ++round, past = history;
+    setBusy(true);
     history.push({role: 'user', content: text});
-    part(bubble(T.you, 'user')).textContent = text;
-    var box = bubble(T.model, 'assistant');
-    var think = document.createElement('details'); think.className = 'lc-think';
-    var label = document.createElement('summary'); label.textContent = T.thinking; think.appendChild(label);
-    var thought = document.createElement('div'); think.appendChild(thought); box.appendChild(think);
-    var out = part(box), raw = '', answer = '', reasoning = '', said = '';
-    scroll();
+    userMsg(text);
+    var m = assistantMsg(), raw = '', answer = '', reasoning = '', said = '';
+    var began = Date.now(), thinkingFor = null, queued = false;
+    stick = true; follow();
+    function paint() {
+      queued = false;
+      var thinking = (reasoning + said).trim();
+      if (thinking || answer) m.dots.remove();
+      if (thinking) {
+        m.think.hidden = false; m.thought.textContent = reasoning + said;
+        if (answer && thinkingFor === null) thinkingFor = Math.max(1, Math.round((Date.now() - began) / 1000));
+      }
+      if (thinkingFor !== null) { m.think.classList.remove('live'); m.label.textContent = T.thought.replace('%(s)s', thinkingFor); }
+      m.out.innerHTML = blocks(answer);
+      follow();
+    }
+    function later() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
     try {
       var res = await fetch('/v1/chat/completions', {
-        method: 'POST',
+        method: 'POST', signal: controller.signal,
         headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + root.dataset.key},
         body: JSON.stringify({model: root.dataset.model, messages: history, stream: true})
       });
       if (!res.ok || !res.body) throw new Error(res.status + ' ' + (await res.text()).slice(0, 200));
-      var reader = res.body.getReader(), decoder = new TextDecoder(), buffer = '';
+      reader = res.body.getReader(); var decoder = new TextDecoder(), buffer = '';
       while (true) {
         var chunk = await reader.read();
         if (chunk.done) break;
@@ -111,42 +340,62 @@
             if (delta.content) raw += delta.content;
             var parts = split(raw);
             said = parts[0]; answer = parts[1];
-            thought.textContent = reasoning + said;
-            out.textContent = answer;
           } catch (e) {}
         });
-        scroll();
+        later();
       }
-      if (!(reasoning + said).trim()) think.remove();
-      else label.textContent = T.reasoning;
-      history.push({role: 'assistant', content: answer});
+      finish(halted);
     } catch (e) {
-      think.remove();
-      out.className = 'lc-error';
-      out.textContent = T.failed.replace('%(why)s', e.message);
-      history.pop();
+      if (halted || e.name === 'AbortError') { finish(true); }
+      else {
+        m.dots.remove(); m.think.remove();
+        m.out.className = 'lc-error';
+        m.out.textContent = T.failed.replace('%(why)s', e.message);
+        past.pop();
+      }
     }
-    busy = false; send.disabled = false; input.focus(); scroll();
+    function finish(stopped) {
+      paint();
+      m.dots.remove();
+      var thinking = (reasoning + said).trim();
+      if (!thinking) m.think.remove();
+      else if (thinkingFor === null) { m.think.classList.remove('live'); m.label.textContent = answer ? T.reasoning : T.thinking; }
+      if (stopped) { var s = document.createElement('div'); s.className = 'lc-stopped'; s.textContent = T.stopped; m.body.insertBefore(s, m.tools); }
+      if (answer) m.tools.appendChild(copyButton(function () { return answer; }));
+      past.push({role: 'assistant', content: answer});
+    }
+    if (mine !== round) return;
+    controller = null; reader = null;
+    setBusy(false); input.focus(); follow();
   }
 
+  function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 192) + 'px'; }
+  input.addEventListener('input', function () { grow(); if (!busy) send.disabled = !input.value.trim(); });
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
+    if (busy) { stop(); return; }
     var text = input.value.trim();
-    if (!text || busy) return;
-    input.value = '';
+    if (!text) return;
+    input.value = ''; grow();
     ask(text);
   });
   input.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); form.requestSubmit(); }
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); if (!busy) form.requestSubmit(); }
   });
+  function stop() {
+    halted = true;
+    if (reader) reader.cancel().catch(function () {});
+    if (controller) controller.abort();
+  }
   document.getElementById('lc-clear').addEventListener('click', function () {
-    if (busy) return;
+    stop(); round++;
+    controller = null; reader = null; setBusy(false);
     history = [];
     log.innerHTML = '';
-    var p = document.createElement('p'); p.className = 'lc-empty'; p.id = 'lc-empty';
-    p.textContent = {{ _('Ask the model anything.')|tojson }};
-    log.appendChild(p);
+    var p = document.createElement('p'); p.className = 'lc-empty'; p.id = 'lc-empty'; p.textContent = T.empty;
+    log.appendChild(p); stick = true; down.hidden = true; input.focus();
   });
+  window.lcMarkdown = blocks;
   input.focus();
 })();
 </script>

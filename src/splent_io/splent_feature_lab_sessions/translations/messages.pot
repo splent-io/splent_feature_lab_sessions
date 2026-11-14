@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-14 00:55+0000\n"
+"POT-Creation-Date: 2026-11-14 01:41+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -82,51 +82,81 @@ msgstr ""
 msgid "Chat"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:27
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:80
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
 #, python-format
 msgid "until %(time)s"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:30
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:83
 msgid "New chat"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:31
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:84
 msgid "Back to the session"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:36
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:147
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:89
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:115
 msgid "Ask the model anything."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:38
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:90
+msgid "Go to the latest message"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:94
 msgid "Write a message"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:39
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:95
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
 msgid "Send"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
 msgid "You"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:73
 msgid "Model"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
+msgid "Stop"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:113
 msgid "Thinking…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:113
+#, python-format
+msgid "Thought for %(seconds)s s"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:114
 msgid "How it thought it through"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:53
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:114
+msgid "Copy"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:114
+msgid "Copied"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:115
+msgid "Code"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:115
+msgid "Stopped."
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:116
 #, python-format
 msgid "The model did not answer: %(why)s"
 msgstr ""

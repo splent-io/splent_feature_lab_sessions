@@ -520,3 +520,19 @@ def test_a_continued_session_lasts_what_the_old_one_did(test_client):
         Old.end = datetime(2026, 11, 13, 9, 20)
         start, end = continue_window(Old, now)
         assert timeutil.to_local(end) == datetime(2026, 11, 13, 18, 0)
+
+
+def test_the_chat_looks_like_a_chat(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(
+        f"/sessions/{rid}/chat", headers={"Accept-Language": "es"}
+    ).get_data(as_text=True)
+    with test_client.application.app_context():
+        assert f'data-key="{api_key(rid)}"' in html
+    for piece in ('id="lc-log"', 'role="log"', 'id="lc-input"', 'id="lc-send"'):
+        assert piece in html
+    assert 'aria-label="Ir al último mensaje"' in html
+    assert "durante %(s)s s" in html and '"Detener"' in html
+    assert "Nuevo chat" in html and "Volver a la sesión" in html

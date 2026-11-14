@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-14 00:55+0000\n"
+"POT-Creation-Date: 2026-11-14 01:41+0000\n"
 "PO-Revision-Date: 2026-11-13 20:09+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: es\n"
@@ -89,51 +89,81 @@ msgstr "Mis reservas"
 msgid "Chat"
 msgstr "Chat"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:27
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:80
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:36
 #, python-format
 msgid "until %(time)s"
 msgstr "hasta las %(time)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:30
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:83
 msgid "New chat"
 msgstr "Nuevo chat"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:31
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:84
 msgid "Back to the session"
 msgstr "Volver a la sesión"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:36
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:147
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:89
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:115
 msgid "Ask the model anything."
 msgstr "Pregúntale lo que quieras al modelo."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:38
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:90
+msgid "Go to the latest message"
+msgstr "Ir al último mensaje"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:94
 msgid "Write a message"
 msgstr "Escribe un mensaje"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:39
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:95
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
 msgid "Send"
 msgstr "Enviar"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
 msgid "You"
 msgstr "Tú"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:73
 msgid "Model"
 msgstr "Modelo"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:112
+msgid "Stop"
+msgstr "Detener"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:113
 msgid "Thinking…"
 msgstr "Pensando…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:113
+#, python-format
+msgid "Thought for %(seconds)s s"
+msgstr "Pensó durante %(seconds)s s"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:114
 msgid "How it thought it through"
 msgstr "Cómo lo ha pensado"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:53
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:114
+msgid "Copy"
+msgstr "Copiar"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:114
+msgid "Copied"
+msgstr "Copiado"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:115
+msgid "Code"
+msgstr "Código"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:115
+msgid "Stopped."
+msgstr "Detenido."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:116
 #, python-format
 msgid "The model did not answer: %(why)s"
 msgstr "El modelo no ha respondido: %(why)s"
