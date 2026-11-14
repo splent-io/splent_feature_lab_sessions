@@ -44,7 +44,7 @@ description = "What a booking runs on its machine while it is on: the model behi
 archetype = "full"
 
 [tool.splent.contract.provides]
-routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/chat/file", "/sessions/<int:reservation_id>/chat/read", "/sessions/<int:reservation_id>/chat/search", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/admin/incidents", "/sessions/admin/incidents/reviewed", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
+routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/chat/file", "/sessions/<int:reservation_id>/chat/read", "/sessions/<int:reservation_id>/chat/search", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/admin/incidents", "/sessions/admin/incidents/reviewed", "/sessions/admin/usage", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
 blueprints = ["lab_sessions_bp"]
 models     = ["CachedModel", "LabIncident", "LabSession", "SavedSession", "SessionResume", "StartTime"]
 commands   = []

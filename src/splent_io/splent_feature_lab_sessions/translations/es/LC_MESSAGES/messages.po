@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-14 15:38+0000\n"
+"POT-Creation-Date: 2026-11-14 19:56+0000\n"
 "PO-Revision-Date: 2026-11-13 20:09+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: es\n"
@@ -33,6 +33,12 @@ msgstr "Mis sesiones"
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:38
 msgid "Incidents"
 msgstr "Incidencias"
+
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:75
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:3
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:22
+msgid "Usage"
+msgstr "Uso"
 
 #: src/splent_io/splent_feature_lab_sessions/chat_tools.py:52
 msgid "only http and https links"
@@ -115,13 +121,13 @@ msgstr "el buscador no respondió"
 msgid "Open session"
 msgstr "Abrir sesión"
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:146
+#: src/splent_io/splent_feature_lab_sessions/routes.py:147
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 "No se pudo arrancar ahora. Elige otro momento; los archivos siguen en "
 "storage."
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:153
+#: src/splent_io/splent_feature_lab_sessions/routes.py:154
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
@@ -130,11 +136,11 @@ msgstr ""
 "Reserva en %(where)s pendiente de aprobación: arrancará con los archivos "
 "de la sesión %(num)s cuando se apruebe."
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:222
+#: src/splent_io/splent_feature_lab_sessions/routes.py:223
 msgid "Nothing to search for."
 msgstr "No hay nada que buscar."
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:252
+#: src/splent_io/splent_feature_lab_sessions/routes.py:253
 msgid "No file."
 msgstr "No hay archivo."
 
@@ -187,7 +193,7 @@ msgstr "Agente"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:32
 msgid "Mining"
-msgstr ""
+msgstr "Minería"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:33
 msgid "GPU flat out"
@@ -198,6 +204,7 @@ msgid "Mark all as reviewed"
 msgstr "Marcar todo como revisado"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:51
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:21
 msgid "When"
@@ -214,11 +221,15 @@ msgid "Type"
 msgstr "Tipo"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:54
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:40
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
 msgid "Person"
 msgstr "Persona"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:55
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:60
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:175
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:73
 msgid "Model"
 msgstr "Modelo"
@@ -232,8 +243,56 @@ msgid "Log"
 msgstr "Registro"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:78
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:70
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:107
 msgid "None."
 msgstr "Ninguna."
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:25
+#, python-format
+msgid "%(n)s days"
+msgstr "%(n)s días"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:36
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:60
+msgid "People"
+msgstr "Personas"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:40
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:60
+msgid "Sessions"
+msgstr "Sesiones"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:40
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:60
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
+msgid "Hours"
+msgstr "Horas"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:40
+msgid "Unused"
+msgstr "Sin usar"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:40
+msgid "Last"
+msgstr "Última"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:56
+msgid "Models"
+msgstr "Modelos"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:74
+msgid "Busy, per week"
+msgstr "Ocupación por semana"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:77
+msgid "Week of"
+msgstr "Semana del"
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:92
+msgid "Booked and not used"
+msgstr "Reservadas y sin usar"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:2
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/blocked.html:4
@@ -269,7 +328,7 @@ msgid "Back to the session"
 msgstr "Volver a la sesión"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:127
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:168
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:178
 msgid "Ask the model anything."
 msgstr "Pregúntale lo que quieras al modelo."
 
@@ -294,117 +353,117 @@ msgid "Search"
 msgstr "Buscar"
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:146
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:175
 msgid "Send"
 msgstr "Enviar"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:175
 msgid "You"
 msgstr "Tú"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:165
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:175
 msgid "Stop"
 msgstr "Detener"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:166
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:176
 msgid "Thinking…"
 msgstr "Pensando…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:166
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:176
 #, python-format
 msgid "Thought for %(seconds)s s"
 msgstr "Pensó durante %(seconds)s s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:167
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:177
 msgid "How it thought it through"
 msgstr "Cómo lo ha pensado"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:167
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:177
 msgid "Copy"
 msgstr "Copiar"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:167
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:177
 msgid "Copied"
 msgstr "Copiado"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:168
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:178
 msgid "Code"
 msgstr "Código"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:168
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:178
 msgid "Stopped."
 msgstr "Detenido."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:169
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:179
 #, python-format
 msgid "The model did not answer: %(why)s"
 msgstr "El modelo no ha respondido: %(why)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:170
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:180
 msgid "Regenerate"
 msgstr "Regenerar"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:170
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:180
 msgid "Try again"
 msgstr "Reintentar"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:170
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:180
 msgid "Remove"
 msgstr "Quitar"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:171
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:181
 #, python-format
 msgid "Searching: %(query)s"
 msgstr "Buscando: %(query)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:172
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:182
 #, python-format
 msgid "The search failed: %(why)s"
 msgstr "La búsqueda falló: %(why)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:173
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:183
 msgid "The search found nothing."
 msgstr "La búsqueda no encontró nada."
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:174
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:184
 #, python-format
 msgid "Reading %(site)s"
 msgstr "Leyendo %(site)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:175
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:185
 #, python-format
 msgid "Could not read %(site)s: %(why)s"
 msgstr "No se pudo leer %(site)s: %(why)s"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:176
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:186
 msgid "Sources"
 msgstr "Fuentes"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:176
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:186
 msgid "Image"
 msgstr "Imagen"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:176
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:186
 msgid "Text"
 msgstr "Texto"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:177
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:187
 msgid "Document"
 msgstr "Documento"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:177
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:187
 msgid "Reading…"
 msgstr "Leyendo…"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:178
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:188
 msgid "This file cannot be read"
 msgstr "Este archivo no se puede leer"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:178
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:188
 msgid "Too large"
 msgstr "Demasiado grande"
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:179
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:189
 msgid "cut short"
 msgstr "recortado"
 

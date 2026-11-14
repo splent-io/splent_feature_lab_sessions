@@ -1,0 +1,136 @@
+{% extends shell('app') %}
+
+{% block title %}{{ _('Usage') }}{% endblock %}
+
+{% block content %}
+<style nonce="{{ csp_nonce() }}">
+.lu-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: 1rem; }
+.lu-head h1 { margin: 0; }
+.lu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); gap: 1.25rem 1.5rem; }
+.lu-grid h2 { font-size: 1.05rem; font-weight: 700; margin: 0 0 .5rem; }
+.lu-table th button { border: 0; background: none; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
+.lu-table th button::after { content: "↕"; margin-left: .3rem; opacity: .45; }
+.lu-table th[aria-sort="ascending"] button::after { content: "▲"; opacity: 1; }
+.lu-table th[aria-sort="descending"] button::after { content: "▼"; opacity: 1; }
+.lu-table td.n, .lu-table th.n { text-align: right; white-space: nowrap; }
+.lu-what { overflow-wrap: anywhere; max-width: 18rem; }
+.lu-bar { display: flex; align-items: center; justify-content: flex-end; gap: .5rem; }
+.lu-bar meter { width: 5rem; height: .6rem; }
+</style>
+
+<div class="lu-head">
+    <h1 class="h2"><b>{{ _('Usage') }}</b></h1>
+    <div class="btn-group btn-group-sm" role="group">
+        {% for d in periods %}
+        <a class="btn {{ 'btn-dark' if d == u.days else 'btn-outline-secondary' }}" href="{{ url_for('lab_sessions.admin_usage', days=d) }}">{{ _('%(n)s days', n=d) }}</a>
+        {% endfor %}
+    </div>
+</div>
+
+{% macro head(key, label, num=False, first=False) -%}
+<th scope="col" class="{{ 'n' if num }}"{% if first %} aria-sort="descending"{% endif %}><button type="button" data-sort="{{ key }}" data-num="{{ 1 if num else 0 }}">{{ label }}</button></th>
+{%- endmacro %}
+
+<div class="lu-grid">
+<section>
+    <h2>{{ _('People') }}</h2>
+    {% if u.people %}
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle lu-table">
+        <thead class="table-dark"><tr>
+            {{ head('who', _('Person')) }}{{ head('sessions', _('Sessions'), True) }}{{ head('hours', _('Hours'), True, True) }}{{ head('unused', _('Unused'), True) }}{{ head('last', _('Last'), True) }}
+        </tr></thead>
+        <tbody>
+        {% for p in u.people %}
+        <tr data-who="{{ p.who }}" data-sessions="{{ p.sessions }}" data-hours="{{ p.hours }}" data-unused="{{ p.unused }}" data-last="{{ p.last.timestamp() }}">
+            <td>{{ p.who }}</td><td class="n">{{ p.sessions }}</td><td class="n">{{ hours(p.hours) }}</td>
+            <td class="n">{% if p.unused %}<span class="text-danger fw-semibold">{{ p.unused }}</span>{% else %}0{% endif %}</td>
+            <td class="n">{{ pretty(p.last) }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}<p class="text-muted">{{ _('None.') }}</p>{% endif %}
+</section>
+
+<section>
+    <h2>{{ _('Models') }}</h2>
+    {% if u.models %}
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle lu-table">
+        <thead class="table-dark"><tr>
+            {{ head('what', _('Model')) }}{{ head('sessions', _('Sessions'), True) }}{{ head('hours', _('Hours'), True, True) }}{{ head('people', _('People'), True) }}
+        </tr></thead>
+        <tbody>
+        {% for m in u.models %}
+        <tr data-what="{{ m.what }}" data-sessions="{{ m.sessions }}" data-hours="{{ m.hours }}" data-people="{{ m.people }}">
+            <td class="lu-what">{{ m.what }}</td><td class="n">{{ m.sessions }}</td><td class="n">{{ hours(m.hours) }}</td><td class="n">{{ m.people }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}<p class="text-muted">{{ _('None.') }}</p>{% endif %}
+</section>
+
+<section>
+    <h2>{{ _('Busy, per week') }}</h2>
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle lu-table">
+        <thead class="table-dark"><tr>
+            {{ head('week', _('Week of'), True, True) }}
+            {% for name in u.nodes %}{{ head('n' ~ loop.index, name, True) }}{% endfor %}
+        </tr></thead>
+        <tbody>
+        {% for w in u.weeks %}
+        <tr data-week="{{ w.monday.toordinal() }}"{% for b in w.busy %} data-n{{ loop.index }}="{{ b }}"{% endfor %}>
+            <td class="n text-start">{{ week_label(w.monday) }}</td>
+            {% for b in w.busy %}<td class="n"><div class="lu-bar">{{ hours(b) }} %<meter min="0" max="100" value="{{ b }}"></meter></div></td>{% endfor %}
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+
+<section>
+    <h2>{{ _('Booked and not used') }}</h2>
+    {% if u.unused %}
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle lu-table">
+        <thead class="table-dark"><tr>
+            {{ head('at', _('When'), True, True) }}{{ head('who', _('Person')) }}{{ head('what', _('Model')) }}{{ head('hours', _('Hours'), True) }}
+        </tr></thead>
+        <tbody>
+        {% for x in u.unused %}
+        <tr data-at="{{ x.booking.start.timestamp() }}" data-who="{{ x.who }}" data-what="{{ x.what }}" data-hours="{{ x.hours }}">
+            <td class="text-nowrap">{{ pretty_range(x.booking.start, x.booking.end) }}<br><span class="text-muted small">#{{ x.booking.id }} · {{ nodes_label(x.booking.node_list) }}</span></td>
+            <td>{{ x.who }}</td><td class="lu-what">{{ x.what }}</td><td class="n">{{ hours(x.hours) }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}<p class="text-muted">{{ _('None.') }}</p>{% endif %}
+</section>
+</div>
+
+<script nonce="{{ csp_nonce() }}">
+document.querySelectorAll('.lu-table').forEach((table) => {
+    const body = table.tBodies[0];
+    Array.from(body.rows).forEach((row, i) => { row.dataset.i = i; });
+    let key = null, dir = -1;
+    const first = table.querySelector('th[aria-sort] button');
+    if (first) key = first.dataset.sort;
+    table.querySelectorAll('th button[data-sort]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const k = button.dataset.sort, num = button.dataset.num === '1';
+            dir = k === key ? -dir : (num ? -1 : 1);
+            key = k;
+            const rows = Array.from(body.rows);
+            rows.sort((a, b) => {
+                const x = a.dataset[key], y = b.dataset[key];
+                const c = num ? Number(x) - Number(y) : x.localeCompare(y);
+                return c * dir || a.dataset.i - b.dataset.i;
+            });
+            rows.forEach((row) => body.appendChild(row));
+            table.querySelectorAll('th[aria-sort]').forEach((th) => th.removeAttribute('aria-sort'));
+            button.closest('th').setAttribute('aria-sort', dir > 0 ? 'ascending' : 'descending');
+        });
+    });
+});
+</script>
+{% endblock %}

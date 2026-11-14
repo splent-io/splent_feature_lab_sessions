@@ -66,7 +66,18 @@ def init_feature(app):
         section="admin",
         order=18,
         badge=_unreviewed,
-        match="lab_sessions.admin_",
+        match="lab_sessions.admin_incidents",
+    )
+
+    # Who used the machines, for what and how busy they were.
+    register_menu_item(
+        "lab_sessions_usage",
+        _l("Usage"),
+        endpoint="lab_sessions.admin_usage",
+        icon="bar-chart-2",
+        section="admin",
+        order=19,
+        match="lab_sessions.admin_usage",
     )
 
 

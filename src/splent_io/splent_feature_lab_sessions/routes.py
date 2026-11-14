@@ -367,6 +367,29 @@ def admin_incidents():
     )
 
 
+@lab_sessions_bp.route("/sessions/admin/usage", methods=["GET"])
+@role_required(*ADMIN_ROLES)
+def admin_usage():
+    """Who used the machines, for what, how busy they were and what was
+    booked and left unused."""
+    from flask_babel import format_decimal
+
+    from splent_io.splent_feature_reservations import timeutil
+
+    from splent_io.splent_feature_lab_sessions.usage import PERIODS, usage
+
+    days = request.args.get("days", type=int)
+    days = days if days in PERIODS else 30
+    return render_template(
+        "lab_sessions/admin_usage.html",
+        u=usage(days),
+        periods=PERIODS,
+        hours=lambda h: format_decimal(round(h, 1), format="#,##0.0"),
+        week_label=lambda d: "%s %s" % (d.day, _(timeutil.MONTHS[d.month - 1])),
+        **_helpers(),
+    )
+
+
 @lab_sessions_bp.route("/sessions/admin/incidents/reviewed", methods=["POST"])
 @role_required(*ADMIN_ROLES)
 def admin_incidents_reviewed():

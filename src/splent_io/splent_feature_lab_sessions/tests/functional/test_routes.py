@@ -1043,3 +1043,66 @@ def test_going_in_is_noted_once(test_client):
     _gate(test_client, "/v1/models", f"Bearer {api_key(rid)}")
     with test_client.application.app_context():
         assert db.session.get(LabSession, rid).used_at == first
+
+
+# -- usage --------------------------------------------------------------------
+
+
+def test_usage_counts_people_models_busy_and_unused(test_client):
+    from splent_io.splent_feature_lab_sessions.models import LabSession
+    from splent_io.splent_feature_lab_sessions.usage import usage
+
+    ada = _user(test_client, "usage-ada@us.es")
+    bob = _user(test_client, "usage-bob@us.es")
+    a = _booking(test_client, ada, starts=-5, hours=2)
+    b = _booking(test_client, bob, starts=-2, hours=1, mode="code")
+    old = _booking(test_client, bob, starts=-40 * 24, hours=1)
+    on = _booking(test_client, bob, starts=-0.5, hours=2, nodes="2")
+    with test_client.application.app_context():
+        db.session.add(LabSession(reservation_id=a, node=1, used_at=_now()))
+        db.session.commit()
+        u = usage(7, now=_now())
+        people = {p["who"]: p for p in u["people"]}
+        assert people["usage-ada@us.es"]["hours"] == pytest.approx(2)
+        assert people["usage-ada@us.es"]["unused"] == 0
+        assert people["usage-bob@us.es"]["sessions"] == 2
+        assert people["usage-bob@us.es"]["hours"] == pytest.approx(1.5)
+        # Over and nobody went in; the one still on is not counted yet.
+        assert people["usage-bob@us.es"]["unused"] == 1
+        assert [x["booking"].id for x in u["unused"]] == [b]
+        assert old not in [x["booking"].id for x in u["unused"]]
+        assert on not in [x["booking"].id for x in u["unused"]]
+        assert u["people"][0]["who"] == "usage-ada@us.es"
+        models = {m["what"]: m for m in u["models"]}
+        assert models["Qwen/Qwen3-8B"]["people"] == 2
+        assert models["JupyterLab"]["sessions"] == 1
+        assert sum(w["busy"][0] for w in u["weeks"]) > 0
+        assert sum(w["busy"][1] for w in u["weeks"]) > 0
+
+
+def test_overlapping_bookings_are_busy_once():
+    from splent_io.splent_feature_lab_sessions.usage import _covered
+
+    t = datetime(2026, 11, 2)
+
+    def h(n):
+        return t + timedelta(hours=n)
+
+    assert _covered([(h(1), h(3)), (h(2), h(4)), (h(6), h(7))], h(0), h(10)) == 4 * 3600
+    assert _covered([(h(-2), h(1))], h(0), h(10)) == 3600
+
+
+def test_the_usage_page_is_for_administrators(test_client):
+    who = _user(test_client, "usage-ana@us.es")
+    _booking(test_client, who, starts=-3, hours=1)
+    login(test_client, "usage-ana@us.es", "test1234")
+    assert test_client.get("/sessions/admin/usage").status_code in (302, 403)
+    logout(test_client)
+    _admin(test_client, "usage-boss@us.es")
+    for days in ("7", "30", "90", "x"):
+        page = test_client.get("/sessions/admin/usage?days=" + days)
+        assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "usage-ana@us.es" in html and "Qwen/Qwen3-8B" in html
+    assert 'href="/sessions/admin/usage"' in html
+    logout(test_client)
