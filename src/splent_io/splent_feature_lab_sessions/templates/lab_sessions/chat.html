@@ -158,16 +158,18 @@
 (function () {
   var root = document.getElementById('lc');
   if (!root) return;
-  // The conversation takes every pixel down to the bottom of the window.
-  function fill() {
+  // The conversation takes the window down to the bottom of its card,
+  // never more: whatever still spills over is taken off.
+  function fit() {
     var top = root.getBoundingClientRect().top + window.scrollY;
     root.style.height = Math.max(288, window.innerHeight - top - 12) + 'px';
+    var over = document.documentElement.scrollHeight - window.innerHeight;
+    if (over > 0) root.style.height = Math.max(288, root.offsetHeight - over) + 'px';
   }
-  fill();
+  fit();
   // What sits above moves while the page settles (fonts, banners): follow it.
-  window.addEventListener('resize', fill);
-  window.addEventListener('load', fill);
-  if (window.ResizeObserver) new ResizeObserver(fill).observe(document.body);
+  window.addEventListener('load', fit);
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(document.body);
   var log = document.getElementById('lc-log'), input = document.getElementById('lc-input');
   var send = document.getElementById('lc-send'), form = document.getElementById('lc-form');
   var down = document.getElementById('lc-down'), tray = document.getElementById('lc-files');
@@ -191,14 +193,6 @@
   var MODEL_ICON = '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M8 0l1.6 5.1L15 6.6l-4.4 2.9L11.9 15 8 11.6 4.1 15l1.3-5.5L1 6.6l5.4-1.5z"/></svg>';
   var busy = false, controller = null, reader = null, halted = false, round = 0, CITES = [], web = false, pending = [], turns = [];
 
-  /* ---- The chat fills the window, never the page. ---- */
-  function fit() {
-    var top = root.getBoundingClientRect().top + window.scrollY;
-    root.style.height = Math.max(384, window.innerHeight - top - 24) + 'px';
-    var over = document.documentElement.scrollHeight - window.innerHeight;
-    if (over > 0) root.style.height = Math.max(384, root.offsetHeight - over) + 'px';
-  }
-  fit();
   window.addEventListener('resize', function () { var b = atBottom(); fit(); if (b) log.scrollTop = log.scrollHeight; });
 
   /* ---- Scroll: follow the bottom only while the reader is there. ---- */
