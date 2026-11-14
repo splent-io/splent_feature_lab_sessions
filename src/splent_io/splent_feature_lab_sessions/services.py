@@ -34,6 +34,7 @@ from splent_io.splent_feature_lab_sessions.models import (
     LabSession,
     SavedSession,
     SessionResume,
+    StartTime,
 )
 from splent_io.splent_feature_lab_sessions.repositories import LabSessionRepository
 
@@ -86,6 +87,45 @@ def cached_by_node(lower: bool = True) -> dict[str, list[int]]:
     for row in rows:
         out.setdefault(row.name.lower() if lower else row.name, []).append(row.node)
     return out
+
+
+def record_start_times(node: int, times) -> None:
+    """Keep how long each model took to start on ``node`` the last time, as
+    its agent says, replacing what it said before."""
+    if not isinstance(times, dict):
+        return
+    keep = {}
+    for name, seconds in list(times.items())[:500]:
+        if not (isinstance(name, str) and HF_NAME.match(name)):
+            continue
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            continue
+        if 0 < seconds < 6 * 3600:
+            keep[name] = int(round(seconds))
+    had = {row.name: row for row in StartTime.query.filter_by(node=node)}
+    for name, row in had.items():
+        if name not in keep:
+            db.session.delete(row)
+    for name, seconds in keep.items():
+        if name in had:
+            had[name].seconds = seconds
+        else:
+            db.session.add(StartTime(node=node, name=name, seconds=seconds))
+    db.session.commit()
+
+
+def start_times() -> dict[str, int]:
+    """For reservations: each model (lowercase) and the seconds it takes to
+    start, the mean of the machines that have started it."""
+    try:
+        rows = StartTime.query.all()
+    except Exception:  # the table is not there yet (before the migration)
+        db.session.rollback()
+        return {}
+    seen = {}
+    for row in rows:
+        seen.setdefault(row.name.lower(), []).append(row.seconds)
+    return {name: round(sum(s) / len(s)) for name, s in seen.items()}
 
 
 def cached_names() -> dict[str, list[int]]:

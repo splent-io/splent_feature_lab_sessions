@@ -50,7 +50,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/almacen/home"
@@ -1099,6 +1099,7 @@ class Agent:
             payload["problems"] = problems
         if time.monotonic() >= self.next_cache:
             payload["cached"] = cached_models()
+            payload["start_times"] = dict(self.timings)
             self.next_cache = time.monotonic() + 60
         body = json.dumps(payload).encode()
         req = urllib.request.Request(

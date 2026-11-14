@@ -28,6 +28,7 @@ from splent_io.splent_feature_lab_sessions.services import (
     incidents,
     is_embedding,
     record_cache,
+    record_start_times,
     record_incidents,
     review_incidents,
     resumed_from,
@@ -334,6 +335,8 @@ def agent(node):
         )
         if isinstance(payload, dict) and "cached" in payload:
             record_cache(node, payload.get("cached"))
+        if isinstance(payload, dict) and "start_times" in payload:
+            record_start_times(node, payload.get("start_times"))
         if isinstance(payload, dict) and payload.get("saved"):
             sessions.record_saved(node, payload.get("saved"))
         if isinstance(payload, dict) and payload.get("problems"):

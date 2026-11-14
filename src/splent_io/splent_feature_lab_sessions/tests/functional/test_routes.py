@@ -465,6 +465,48 @@ def test_the_agents_say_which_models_they_have_downloaded(test_client):
         )
 
 
+def test_the_agents_say_how_long_each_model_took_to_start(test_client):
+    from splent_io.splent_feature_reservations.registry import start_minutes
+
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    def report(node, times):
+        return test_client.post(
+            f"/sessions/api/node/{node}",
+            json={"sessions": [], "cached": [], "start_times": times},
+            headers=headers,
+        )
+
+    assert (
+        report(
+            1,
+            {
+                "Qwen/Qwen3-8B": 54,
+                "google/gemma-4-31B-it": 185.4,
+                "../etc": 10,
+                "acme/x": "soon",
+                "acme/y": True,
+                "acme/z": -3,
+            },
+        ).status_code
+        == 200
+    )
+    assert report(2, {"Qwen/Qwen3-8B": 74, "acme/Next-GGUF:Q4": 125}).status_code == 200
+    with test_client.application.app_context():
+        # The mean of the machines, by the name as booked.
+        assert start_minutes() == {
+            "qwen/qwen3-8b": 1,
+            "google/gemma-4-31b-it": 3,
+            "acme/next-gguf:q4": 2,
+        }
+    # What a machine says replaces what it said before; a report without
+    # the times leaves them as they were.
+    report(1, {"Qwen/Qwen3-8B": 300})
+    test_client.post("/sessions/api/node/2", json={"sessions": []}, headers=headers)
+    with test_client.application.app_context():
+        assert start_minutes() == {"qwen/qwen3-8b": 3, "acme/next-gguf:q4": 2}
+
+
 def _kept(client, node, ids):
     return client.post(
         f"/sessions/api/node/{node}",

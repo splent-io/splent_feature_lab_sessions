@@ -835,8 +835,11 @@ def test_problems_go_with_the_report_and_are_forgotten_once_heard(
         return Answer()
 
     monkeypatch.setattr(agent.urllib.request, "urlopen", post)
+    bot.timings = {"Qwen/Qwen3-8B": 54.0}
     bot.talk([])
     assert len(sent[0]["problems"]) == agent.PROBLEMS_PER_REPORT
+    # The start times go with the list of downloads, for the booking form.
+    assert sent[0]["cached"] == [] and sent[0]["start_times"] == {"Qwen/Qwen3-8B": 54.0}
     assert len(bot.problems) == agent.MAX_PROBLEMS - agent.PROBLEMS_PER_REPORT
 
     def down(req, timeout):

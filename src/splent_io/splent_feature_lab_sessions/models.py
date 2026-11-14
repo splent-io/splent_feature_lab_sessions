@@ -56,6 +56,20 @@ class CachedModel(db.Model):
         return f"CachedModel<{self.node} {self.name}>"
 
 
+class StartTime(db.Model):
+    """How long a model took to start on a machine the last time (not
+    counting a download), as its agent keeps it: the booking form shows it."""
+
+    __tablename__ = "lab_start_time"
+
+    node = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), primary_key=True)
+    seconds = db.Column(db.Integer, nullable=False)
+
+    def __repr__(self):
+        return f"StartTime<{self.node} {self.name} {self.seconds}>"
+
+
 class SavedSession(db.Model):
     """A session whose home its agent kept in the owner's storage when it
     ended (``folder``, relative to it): it can be continued."""

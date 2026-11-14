@@ -30,6 +30,13 @@ def init_feature(app):
     # The machines' agents say what they have downloaded: the booking form
     # marks those models, which start without a download.
     register_cached_models(cached_names)
+    # And how long each model took to start: the form says it, roughly.
+    from splent_io.splent_feature_reservations import registry
+
+    if hasattr(registry, "register_start_times"):
+        from splent_io.splent_feature_lab_sessions.services import start_times
+
+        registry.register_start_times(start_times)
     from splent_io.splent_feature_lab_sessions.hooks import navbar_chip
 
     register_template_hook("layout.navbar.items", navbar_chip, order=90)
