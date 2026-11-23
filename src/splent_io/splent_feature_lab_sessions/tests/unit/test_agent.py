@@ -212,6 +212,7 @@ def test_only_complete_downloads_count_as_cached(agent, tmp_path):
     hub = tmp_path / "hub"
     done = hub / "models--openai--gpt-oss-20b"
     (done / "snapshots" / "abc").mkdir(parents=True)
+    (done / "snapshots" / "abc" / "model.safetensors").write_text("")
     (done / "blobs").mkdir()
     (done / "blobs" / "x").write_text("")
     half = hub / "models--Qwen--Qwen3-8B"
@@ -1394,3 +1395,34 @@ def test_only_the_files_the_index_names_are_rewritten(agent, tmp_path):
         snap / "mtp.safetensors"
     ).read_bytes()
     assert not any("mtp" in f for f in index["weight_map"].values())
+
+
+def test_a_model_without_its_weights_is_not_downloaded(agent, tmp_path):
+    # A start that failed before the weights left config.json only: the next
+    # one must be allowed to download them (no HF_HUB_OFFLINE).
+    _snapshot(tmp_path, "thinkingmachines/Inkling-2-Mini", ["config.json"])
+    # An index that names a file not here yet.
+    half = _snapshot(
+        tmp_path, "acme/half", ["config.json", "model-00001-of-00002.safetensors"]
+    )
+    (half / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "a": "model-00001-of-00002.safetensors",
+                    "b": "model-00002-of-00002.safetensors",
+                }
+            }
+        )
+    )
+    _snapshot(tmp_path, "acme/whole", ["config.json", "model.safetensors"])
+    _snapshot(tmp_path, "acme/whole", ["config.json"], "b", "v2")
+    assert agent.cached_models(str(tmp_path)) == ["acme/whole"]
+
+
+def test_a_model_downloaded_only_in_part_starts_online(agent, monkeypatch, tmp_path):
+    _snapshot(tmp_path / "models", "thinkingmachines/Inkling-2-Mini", ["config.json"])
+    _args, env = _command(
+        agent, monkeypatch, tmp_path, "thinkingmachines/Inkling-2-Mini"
+    )
+    assert "HF_HUB_OFFLINE" not in env

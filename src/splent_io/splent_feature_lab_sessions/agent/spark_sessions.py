@@ -171,11 +171,34 @@ def gguf_files(folder, repo):
     }
 
 
+def indexed_files(snap):
+    """The weights files a snapshot's model.safetensors.index.json names
+    (none without one)."""
+    try:
+        with open(os.path.join(snap, "model.safetensors.index.json")) as fh:
+            return set(json.load(fh).get("weight_map", {}).values())
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+
+
+def has_weights(snap):
+    """Whether a snapshot holds its model's weights: every file its index
+    names, else some weights file. A start that failed before the weights
+    (vLLM checks the model with config.json alone) leaves a snapshot
+    without them: that model is not downloaded."""
+    files = set(files_in(snap))
+    named = indexed_files(snap)
+    if named:
+        return named <= files
+    return any(f.endswith(WEIGHTS) for f in files)
+
+
 def cached_models(root=MODELS):
     """The models whose download is complete in the shared cache, named as
-    they are booked: ``org/model`` (a snapshot and no ``.incomplete``
-    blob), ``org/model@branch`` for other branches downloaded, and
-    ``org/repo:QUANT`` for each GGUF quantisation with all its files."""
+    they are booked: ``org/model`` (a snapshot with its weights and no
+    ``.incomplete`` blob), ``org/model@branch`` for other branches
+    downloaded, and ``org/repo:QUANT`` for each GGUF quantisation with all
+    its files."""
     hub = os.path.join(root, "hub")
     try:
         entries = sorted(os.listdir(hub))
@@ -200,11 +223,10 @@ def cached_models(root=MODELS):
         except OSError:
             busy = False
         snap = snapshot_dir(repo, "", root)
-        files = files_in(snap)
         quants = gguf_files(snap, repo)
         # A GGUF repo is booked by quantisation; one that also has other
         # weights, by its name too.
-        if not busy and (not quants or any(f.endswith(WEIGHTS) for f in files)):
+        if not busy and has_weights(snap):
             out.append(repo)
         out.extend(f"{repo}:{tag}" for tag in sorted(quants))
         try:
@@ -213,7 +235,8 @@ def cached_models(root=MODELS):
             refs = []
         for ref in refs:
             if ref != "main" and not busy and NAME.match(f"{repo}@{ref}"):
-                if snapshot_dir(repo, ref, root):
+                at = snapshot_dir(repo, ref, root)
+                if at and has_weights(at):
                     out.append(f"{repo}@{ref}")
     return out[:500]
 
@@ -702,11 +725,7 @@ def weights_files(snap):
     """The .safetensors files of a snapshot that hold the model: those its
     index names, every one when it has no index that names them."""
     every = [f for f in files_in(snap) if f.endswith(".safetensors")]
-    try:
-        with open(os.path.join(snap, "model.safetensors.index.json")) as fh:
-            named = set(json.load(fh).get("weight_map", {}).values())
-    except (OSError, ValueError, AttributeError, TypeError):
-        named = set()
+    named = indexed_files(snap)
     return [f for f in every if f in named] or every
 
 
