@@ -20,11 +20,13 @@ def agent():
 @pytest.fixture(autouse=True)
 def _no_firewall(request, monkeypatch):
     """No test touches the real network or firewall: the labs' guard is
-    taken as in place unless a test says otherwise."""
+    taken as in place unless a test says otherwise, and the Hub knows no
+    model."""
     if "agent" in request.fixturenames:
         module = request.getfixturevalue("agent")
         monkeypatch.setattr(module, "guard_labs", lambda address: "")
         monkeypatch.setattr(module, "iptables", lambda *a: (1, "no iptables"))
+        monkeypatch.setattr(module, "hub_model_type", lambda *a, **k: "")
 
 
 def _session(**extra):
@@ -1202,3 +1204,193 @@ def test_the_guard_will_not_use_a_network_on_another_bridge(agent, monkeypatch):
     monkeypatch.undo()
     _firewall(agent, monkeypatch, network="docker0")
     assert "br-sparklabs" in agent.guard_labs("10.200.0.11")
+
+
+# -- models the usual vLLM cannot serve yet -----------------------------------
+
+INVALID_CONFIG = (
+    "(APIServer pid=1) INFO 11-23 10:00:01 [utils.py:300] non-default args: {}\n"
+    "(APIServer pid=1) Traceback (most recent call last):\n"
+    '(APIServer pid=1)   File "/usr/lib/python3/vllm/engine/arg_utils.py", line 1100\n'
+    "(APIServer pid=1) pydantic_core._pydantic_core.ValidationError: 1 validation"
+    " error for ModelConfig\n"
+    "(APIServer pid=1)   Value error, The checkpoint you are trying to load has"
+    " model type `inkling2_loop` but Transformers does not recognize this"
+    " architecture. [type=value_error, input_value=ArgsKwargs((), {'model':"
+    " 'thinkingmachines/Inkling-2-Mini'}), input_type=ArgsKwargs]\n"
+    "(APIServer pid=1)     For further information visit"
+    " https://errors.pydantic.dev/2.11/v/value_error\n"
+)
+
+
+def test_a_failed_check_says_why(agent):
+    assert agent.last_words(INVALID_CONFIG) == (
+        "ModelConfig: The checkpoint you are trying to load has model type"
+        " `inkling2_loop` but Transformers does not recognize this architecture."
+    )
+    field = (
+        "pydantic_core._pydantic_core.ValidationError: 2 validation errors for"
+        " SchedulerConfig\n"
+        "max_num_seqs\n"
+        "  Input should be greater than 0 [type=greater_than, input_value=0]\n"
+        "    For further information visit https://errors.pydantic.dev/x\n"
+    )
+    assert agent.last_words(field) == (
+        "SchedulerConfig: max_num_seqs: Input should be greater than 0"
+    )
+    # A heading with nothing after it is shown as it is.
+    alone = "ValidationError: 1 validation error for ModelConfig\n"
+    assert agent.last_words(alone) == alone.strip()
+
+
+def _inkling(tmp_path, root=None):
+    snap = _snapshot(
+        root or tmp_path,
+        "thinkingmachines/Inkling-2-Mini",
+        ["model-00001-of-00001.safetensors", "mtp.safetensors"],
+    )
+    (snap / "config.json").write_text(json.dumps({"model_type": "inkling2_loop"}))
+    return snap
+
+
+def test_inkling_2_goes_to_the_newer_vllm_with_its_parsers(agent, tmp_path):
+    _inkling(tmp_path)
+    root = str(tmp_path)
+    assert agent.config_model_type("thinkingmachines/Inkling-2-Mini", root) == (
+        "inkling2_loop"
+    )
+    session = _session(model="thinkingmachines/Inkling-2-Mini")
+    kind, args = agent.model_command(session, "32768", root)
+    assert kind == "vllm-next"
+    assert args[:3] == ["vllm", "serve", "thinkingmachines/Inkling-2-Mini"]
+    assert args[args.index("--reasoning-parser") + 1] == "inkling"
+    assert args[args.index("--tool-call-parser") + 1] == "inkling"
+    assert "--enable-auto-tool-choice" in args
+    # A config.json that says nothing, or none: the usual vLLM.
+    _snapshot(tmp_path, "Qwen/Qwen3-8B", ["config.json", "m.safetensors"])
+    assert agent.model_command(_session(), "32768", root)[0] == "vllm"
+    assert agent.config_model_type("nobody/nothing", root) == ""
+    # What the agent found out (the Hub, for a model not here) wins.
+    kind, _args = agent.model_command(
+        _session(model="acme/new"), "32768", root, model_type="inkling2"
+    )
+    assert kind == "vllm-next"
+
+
+def test_the_newer_vllm_runs_from_its_own_image_and_cache(agent, monkeypatch, tmp_path):
+    _inkling(tmp_path, tmp_path / "models")
+    args, env = _command(
+        agent, monkeypatch, tmp_path, "thinkingmachines/Inkling-2-Mini"
+    )
+    image = args.index("vllm/vllm-openai:nightly")
+    # Its image's entrypoint is ``vllm serve``: the agent's ``vllm`` instead.
+    assert args[args.index("--entrypoint") + 1] == "vllm"
+    assert args[image + 1 : image + 3] == ["serve", "thinkingmachines/Inkling-2-Mini"]
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    assert f"{tmp_path}/models/compile-cache/next/vllm:/root/.cache/vllm" in mounts
+    assert env["VLLM_API_KEY"] == "sk-spark-7-x"
+    # The usual models, as before.
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
+    image = args.index("nvcr.io/nvidia/vllm:26.09-py3")
+    assert "--entrypoint" not in args
+    assert args[image + 1 : image + 3] == ["vllm", "serve"]
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    assert f"{tmp_path}/models/compile-cache/vllm:/root/.cache/vllm" in mounts
+
+
+def test_the_newer_image_can_be_set(agent, monkeypatch, tmp_path):
+    bot = agent.Agent({"SPARK_SESSIONS_VLLM_NEXT_IMAGE": "vllm/vllm-openai:v0.35.0"})
+    assert bot.vllm_next_image == "vllm/vllm-openai:v0.35.0"
+
+
+def test_a_model_not_here_is_looked_up_on_the_hub_once(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
+    asked = []
+
+    def hub(name, token=""):
+        asked.append((name, token))
+        return {"thinkingmachines/Inkling-2-Mini": "inkling2_loop"}.get(name, "")
+
+    monkeypatch.setattr(agent, "hub_model_type", hub)
+    bot = agent.Agent({"HF_TOKEN": "hf_x"})
+    assert bot.model_type("thinkingmachines/Inkling-2-Mini") == "inkling2_loop"
+    assert bot.model_type("thinkingmachines/Inkling-2-Mini") == "inkling2_loop"
+    assert asked == [("thinkingmachines/Inkling-2-Mini", "hf_x")]
+    # What the Hub could not say is asked again next time; GGUF never.
+    assert bot.model_type("acme/none") == ""
+    assert bot.model_type("acme/none") == ""
+    assert bot.model_type("unsloth/X-GGUF:Q4_K_M") == ""
+    assert [a[0] for a in asked].count("acme/none") == 2
+    assert "unsloth/X-GGUF:Q4_K_M" not in [a[0] for a in asked]
+    # Downloaded: its config.json, no Hub.
+    _inkling(tmp_path, tmp_path / "models")
+    asked.clear()
+    bot.hub_types.clear()
+    assert bot.model_type("thinkingmachines/Inkling-2-Mini") == "inkling2_loop"
+    assert asked == []
+
+
+def test_the_hub_says_the_model_type(agent, monkeypatch):
+    monkeypatch.undo()
+    seen = []
+
+    class Answer:
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, n):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout):
+        seen.append((req.full_url, req.get_header("Authorization")))
+        return Answer(b'{"model_type": "inkling2_loop"}')
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", urlopen)
+    assert agent.hub_model_type("acme/m@dev", "hf_x") == "inkling2_loop"
+    assert seen == [
+        ("https://huggingface.co/acme/m/resolve/dev/config.json", "Bearer hf_x")
+    ]
+    assert agent.hub_model_type("acme/m-GGUF:Q4_K_M") == ""
+
+    def down(req, timeout):
+        raise agent.urllib.error.URLError("no network")
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", down)
+    assert agent.hub_model_type("acme/m") == ""
+
+
+def test_only_the_files_the_index_names_are_rewritten(agent, tmp_path):
+    snap = _snapshot(
+        tmp_path / "models", "thinkingmachines/Inkling-2-Mini", ["config.json"]
+    )
+    _safetensors(
+        snap / "model-00001-of-00001.safetensors",
+        {"a": b"A" * 600, "b": b"B" * 1000},
+    )
+    _safetensors(snap / "mtp.safetensors", {"mtp.x": b"M" * 300})
+    (snap / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "a": "model-00001-of-00001.safetensors",
+                    "b": "model-00001-of-00001.safetensors",
+                }
+            }
+        )
+    )
+    out = tmp_path / "out"
+    agent.reshard(str(snap), str(out), piece=700)
+    index = json.loads((out / "model.safetensors.index.json").read_text())
+    assert sorted(index["weight_map"]) == ["a", "b"]
+    assert index["metadata"]["total_size"] == 1600
+    assert (out / "mtp.safetensors").read_bytes() == (
+        snap / "mtp.safetensors"
+    ).read_bytes()
+    assert not any("mtp" in f for f in index["weight_map"].values())

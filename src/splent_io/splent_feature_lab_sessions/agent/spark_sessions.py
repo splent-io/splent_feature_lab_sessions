@@ -30,6 +30,7 @@ Configuration: /etc/spark-agent.env (SPARK_AGENT_NODE, SPARK_AGENT_URL,
 SPARK_AGENT_TOKEN, shared with spark-agent) and /etc/spark-sessions.env
 (SPARK_SESSIONS_ADDRESS and, optionally, HF_TOKEN for gated models,
 SPARK_SESSIONS_MAX_MODEL_LEN, the images (SPARK_SESSIONS_VLLM_IMAGE,
+SPARK_SESSIONS_VLLM_NEXT_IMAGE for the models the first cannot serve yet,
 SPARK_SESSIONS_LLAMA_IMAGE, SPARK_SESSIONS_LAB_IMAGE), SPARK_SESSIONS_TZ, default
 Europe/Madrid: the clock the containers show). Secrets reach the containers
 through 0600 env files, never through the command line.
@@ -51,7 +52,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.12.1"
+VERSION = "1.13.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -282,18 +283,38 @@ def plan(wanted, present):
 
 #: Log lines that say nothing to the person waiting for the model.
 NOISE = re.compile(r"unauthenticated requests to the HF Hub|set a HF_TOKEN", re.I)
+#: pydantic's heading when a check fails (vLLM checks its settings that
+#: way): what failed and why come on the lines after it.
+INVALID = re.compile(r"\d+ validation errors? for (\w+)")
+INVALID_KIND = re.compile(r"^(?:Value error|Assertion failed), ")
+
+
+def invalid_reason(after):
+    """Why a pydantic check failed, from the lines after its heading:
+    ``Value error, <why> [type=...]`` (or a field's name, then ``<why>
+    [type=...]``), up to pydantic's link."""
+    parts = []
+    for line in after[:4]:
+        if line.startswith(("For further information", "File ", "Traceback")):
+            break
+        parts.append(INVALID_KIND.sub("", line.split(" [type=", 1)[0]).strip())
+    return ": ".join(p for p in parts if p)
 
 
 def last_words(log_text):
     """The line of a container's log worth showing: the last error, or the
-    last line."""
+    last line. When the error is pydantic's heading ("1 validation error
+    for ModelConfig"), what it says after it."""
     lines = [PREFIX.sub("", ANSI.sub("", raw)).strip() for raw in log_text.splitlines()]
     lines = [text for text in lines if text and not NOISE.search(text)]
-    for line in reversed(lines):
+    for at in range(len(lines) - 1, -1, -1):
+        line = lines[at]
         if re.search(r"\b\w*(Error|Exception)\b", line) and not line.startswith(
             ("File ", "Traceback")
         ):
-            return line[:300]
+            invalid = INVALID.search(line)
+            why = invalid_reason(lines[at + 1 :]) if invalid else ""
+            return (f"{invalid[1]}: {why}" if why else line)[:300]
     return lines[-1][:300] if lines else ""
 
 
@@ -413,6 +434,54 @@ def serve_options(name, root=MODELS):
     if "processor_config.json" in files:
         options += ["--limit-mm-per-prompt", '{"image": 0}']
     return options
+
+
+#: Models the machine's vLLM image cannot serve yet, by the model_type of
+#: their config.json, and the options each needs: they go to the newer
+#: SPARK_SESSIONS_VLLM_NEXT_IMAGE. Inkling 2 (Thinking Machines, November
+#: 2026) needs vLLM 0.35, not released yet: vLLM 26.09 stops at its first
+#: step ("1 validation error for ModelConfig"). Its thinking comes back as
+#: reasoning_content and it calls tools, as the vLLM recipe for it serves it.
+INKLING = [
+    "--reasoning-parser",
+    "inkling",
+    "--tool-call-parser",
+    "inkling",
+    "--enable-auto-tool-choice",
+]
+NEXT_VLLM = {"inkling2": INKLING, "inkling2_loop": INKLING, "inkling2_model": INKLING}
+HUB = "https://huggingface.co"
+
+
+def config_model_type(name, root=MODELS):
+    """The model_type in a downloaded model's config.json ("" when there is
+    none to read)."""
+    repo, quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
+    if quant or not snap:
+        return ""
+    try:
+        with open(os.path.join(snap, "config.json")) as fh:
+            return str(json.load(fh).get("model_type") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def hub_model_type(name, token="", timeout=5):
+    """The model_type in the config.json of a model not downloaded yet, as
+    the Hugging Face Hub has it ("" when it cannot be read)."""
+    repo, quant, revision = split_name(name)
+    if quant:
+        return ""
+    req = urllib.request.Request(
+        f"{HUB}/{repo}/resolve/{revision or 'main'}/config.json",
+        headers={"Authorization": f"Bearer {token}"} if token else {},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            return str(json.loads(res.read(2**20)).get("model_type") or "")
+    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+        return ""
 
 
 #: Requests a model server takes at once: a booking is one person (and the
@@ -629,19 +698,33 @@ def _forget(fh):
         pass
 
 
+def weights_files(snap):
+    """The .safetensors files of a snapshot that hold the model: those its
+    index names, every one when it has no index that names them."""
+    every = [f for f in files_in(snap) if f.endswith(".safetensors")]
+    try:
+        with open(os.path.join(snap, "model.safetensors.index.json")) as fh:
+            named = set(json.load(fh).get("weight_map", {}).values())
+    except (OSError, ValueError, AttributeError, TypeError):
+        named = set()
+    return [f for f in every if f in named] or every
+
+
 def reshard(snap, out, piece=PIECE_GIB * 2**30):
     """Write the weights of the snapshot ``snap`` again in files of at most
     ``piece`` bytes (a tensor bigger than that alone in its file), with
     their index and a copy of everything else, into ``out``: built in
     ``out``.partial and renamed when complete. The bytes go across as they
-    are; no torch needed."""
+    are; no torch needed. When the model's index names its weights files,
+    only those are rewritten: other .safetensors files (Inkling 2's
+    mtp.safetensors, Mistral's consolidated.safetensors) are not the
+    model's and are copied as they are."""
     tmp = out + ".partial"
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
+    weights = weights_files(snap)
     tensors, meta = [], {}
-    for f in files_in(snap):
-        if not f.endswith(".safetensors"):
-            continue
+    for f in weights:
         head, start = safetensors_header(os.path.join(snap, f))
         meta.update(head.pop("__metadata__", None) or {})
         for tname, info in sorted(
@@ -696,7 +779,7 @@ def reshard(snap, out, piece=PIECE_GIB * 2**30):
                     _forget(r)
             _forget(w)
     for f in files_in(snap):
-        if f.endswith(".safetensors") or f == "model.safetensors.index.json":
+        if f in weights or f == "model.safetensors.index.json":
             continue
         os.makedirs(os.path.dirname(os.path.join(tmp, f)), exist_ok=True)
         shutil.copyfile(os.path.join(snap, f), os.path.join(tmp, f))
@@ -742,7 +825,7 @@ def stale_reshards(root=MODELS):
     return out
 
 
-def model_command(session, max_len, root=MODELS, fast=True):
+def model_command(session, max_len, root=MODELS, fast=True, model_type=None):
     """(which image, the arguments after it) of a session's model server.
 
     GGUF goes to llama-server (the image's entrypoint), which downloads into
@@ -754,7 +837,9 @@ def model_command(session, max_len, root=MODELS, fast=True):
     minute and a half for 14 GiB): they are read with fastsafetensors (a
     couple of seconds) when the model is here with files of a sensible
     size, or rewritten in pieces of one, and ``fast`` is on; else read
-    ahead into the page cache first."""
+    ahead into the page cache first. A model whose ``model_type`` (its
+    config.json's, read here when not given) is in NEXT_VLLM goes to the
+    newer vLLM ("vllm-next"), with the options it needs."""
     name = session["model"]
     repo, quant, revision = split_name(name)
     if quant:
@@ -799,7 +884,12 @@ def model_command(session, max_len, root=MODELS, fast=True):
         args += ["--load-format", "fastsafetensors"]
     else:
         args += ["--safetensors-load-strategy", "prefetch"]
-    return "vllm", args + serve_options(name, root)
+    args += serve_options(name, root)
+    if model_type is None:
+        model_type = config_model_type(name, root)
+    if model_type in NEXT_VLLM:
+        return "vllm-next", args + NEXT_VLLM[model_type]
+    return "vllm", args
 
 
 #: A traceback through fastsafetensors' loader (not its warnings).
@@ -1302,6 +1392,12 @@ class Agent:
         self.vllm_image = env.get(
             "SPARK_SESSIONS_VLLM_IMAGE", "nvcr.io/nvidia/vllm:26.09-py3"
         )
+        #: For the models the usual one cannot serve yet (NEXT_VLLM).
+        self.vllm_next_image = env.get(
+            "SPARK_SESSIONS_VLLM_NEXT_IMAGE", "vllm/vllm-openai:nightly"
+        )
+        #: The model_type of models not downloaded yet, as the Hub said.
+        self.hub_types = {}
         self.llama_image = env.get(
             "SPARK_SESSIONS_LLAMA_IMAGE", "ghcr.io/ggml-org/llama.cpp:server-cuda"
         )
@@ -1451,6 +1547,22 @@ class Agent:
     def folder(self, session):
         return os.path.join(ROOT, str(int(session["id"])))
 
+    def model_type(self, model):
+        """The model_type of a booked model: from its config.json when it is
+        downloaded, else from the Hub (asked once per model); "" for GGUF
+        and when neither says."""
+        if split_name(model)[1]:
+            return ""
+        found = config_model_type(model, MODELS)
+        if found:
+            return found
+        if model not in self.hub_types:
+            found = hub_model_type(model, self.hf_token)
+            if not found:
+                return ""
+            self.hub_types[model] = found
+        return self.hub_types[model]
+
     def start(self, name, session):
         sid = int(session["id"])
         self.started_at.pop(name, None)
@@ -1475,7 +1587,11 @@ class Agent:
             env_file = os.path.join(folder, "model.env")
             model = session["model"]
             kind, command = model_command(
-                session, self.max_len, MODELS, fast=model not in self.plain
+                session,
+                self.max_len,
+                MODELS,
+                fast=model not in self.plain,
+                model_type=self.model_type(model),
             )
             secrets = {"HF_TOKEN": self.hf_token, "TZ": self.tz}
             mounts = ["-v", f"{MODELS}:/root/.cache/huggingface"]
@@ -1491,8 +1607,11 @@ class Agent:
                 )
             else:
                 secrets["VLLM_API_KEY"] = session["api_key"]
+                # The newer vLLM builds with other versions of everything:
+                # its own cache.
+                cache = "compile-cache" + ("/next" if kind == "vllm-next" else "")
                 for folder_name, inside in COMPILE_CACHES:
-                    mounts += ["-v", f"{MODELS}/compile-cache/{folder_name}:{inside}"]
+                    mounts += ["-v", f"{MODELS}/{cache}/{folder_name}:{inside}"]
             # Downloaded already: no asking the Hub about every file (and no
             # waiting on it when it is slow or down).
             if model in cached_models(MODELS):
@@ -1500,6 +1619,14 @@ class Agent:
                     "LLAMA_ARG_OFFLINE" if kind == "llama" else "HF_HUB_OFFLINE"
                 ] = "1"
             write_env(env_file, secrets)
+            image = {"llama": self.llama_image, "vllm-next": self.vllm_next_image}.get(
+                kind, self.vllm_image
+            )
+            # vLLM's own images begin with ``vllm serve`` (their entrypoint);
+            # NVIDIA's run the command given.
+            entry = ["--entrypoint", command[0]] if kind == "vllm-next" else []
+            if entry:
+                command = command[1:]
             args = (
                 common
                 + [
@@ -1510,10 +1637,11 @@ class Agent:
                     env_file,
                 ]
                 + mounts
+                + entry
                 + [
                     "-p",
                     f"{self.address}:{int(session['model_port'])}:8000",
-                    self.llama_image if kind == "llama" else self.vllm_image,
+                    image,
                 ]
                 + command
             )
