@@ -35,6 +35,15 @@ def two_sparks(test_app, monkeypatch):
         monkeypatch.setitem(test_app.config, key, value)
 
 
+@pytest.fixture
+def spanish(test_app, monkeypatch):
+    """The pages in Spanish, as the product that serves them has them: the
+    framework's default is English and it does not go by Accept-Language
+    unless the product says so, and the neutral app the release gate runs
+    the tests in when the product is not here has the default."""
+    monkeypatch.setitem(test_app.config, "BABEL_DEFAULT_LOCALE", "es")
+
+
 def _now():
     return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
 
@@ -385,7 +394,7 @@ def test_the_bookings_table_and_the_header_lead_to_the_session(test_client):
     assert html.count(f'href="/sessions/{rid}"') >= 2
 
 
-def test_sessions_lists_the_one_on_now_and_the_ones_that_are_over(test_client):
+def test_sessions_lists_the_one_on_now_and_the_ones_that_are_over(test_client, spanish):
     ana = _user(test_client, "ana@us.es")
     bea = _user(test_client, "bea@us.es")
     on = _booking(test_client, ana)
@@ -662,7 +671,7 @@ def _kept(client, node, ids):
     )
 
 
-def test_a_kept_session_can_be_continued_with_its_files(test_client):
+def test_a_kept_session_can_be_continued_with_its_files(test_client, spanish):
     from splent_io.splent_feature_lab_storage.models import StorageAccount
 
     ana = _user(test_client, "ana@us.es")
@@ -738,7 +747,7 @@ def test_a_continued_session_lasts_what_the_old_one_did(test_client):
         assert timeutil.to_local(end) == datetime(2026, 11, 13, 17, 42)
 
 
-def test_the_chat_looks_like_a_chat(test_client):
+def test_the_chat_looks_like_a_chat(test_client, spanish):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana)
     login(test_client, "ana@us.es", "test1234")
@@ -757,7 +766,9 @@ def test_the_chat_looks_like_a_chat(test_client):
 # -- what the chat can do besides talking ----------------------------------
 
 
-def test_the_chat_searches_only_where_there_is_a_search(test_client, monkeypatch):
+def test_the_chat_searches_only_where_there_is_a_search(
+    test_client, spanish, monkeypatch
+):
     from splent_io.splent_feature_lab_sessions import chat_tools
 
     ana = _user(test_client, "ana@us.es")
@@ -794,7 +805,7 @@ def test_the_chat_searches_only_where_there_is_a_search(test_client, monkeypatch
     assert test_client.post(url, json={"q": "   "}).status_code == 400
 
 
-def test_the_chat_reads_documents_and_says_why_not(test_client, monkeypatch):
+def test_the_chat_reads_documents_and_says_why_not(test_client, spanish, monkeypatch):
     import io
 
     ana = _user(test_client, "ana@us.es")
