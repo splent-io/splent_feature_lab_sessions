@@ -204,16 +204,40 @@
 
   /* ---- Markdown: everything escaped first, then a small, safe subset. ---- */
   function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
-  function inline(s) {
-    var codes = [];
-    s = s.replace(/`([^`\n]+)`/g, function (m, c) { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
-    s = esc(s);
-    s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+  // A link, bare, <between angle brackets> or [as Markdown](…), may hold
+  // brackets of its own, as Wikipedia's «Mercury_(planet)» does; what
+  // closes the sentence after it (a full stop, a bracket, ** of bold) is
+  // not part of it.
+  var URL_RE = /<(https?:\/\/[^\s<>]+)>|(?<![\w\/])(https?:\/\/(?:[^\s<>"'`()\[\]{}]|\([^\s<>"'`()]*\))+)/g;
+  var MD_LINK = /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s<>"'`()]|\([^\s<>"'`()]*\))+)\)/g;
+  function trimUrl(u) { var m = u.match(/[.,;:!?*_~'"]+$/); return m ? [u.slice(0, -m[0].length), m[0]] : [u, '']; }
+  function urlsIn(text) {
+    var out = [];
+    text.replace(URL_RE, function (all, angled, bare) { out.push(angled || trimUrl(bare)[0]); return all; });
+    return out;
+  }
+  function emph(s) {
     s = s.replace(/\*\*(?=\S)([^\n]*?\S)\*\*/g, '<strong>$1</strong>').replace(/(^|\W)__(?=\S)([^\n]*?\S)__(?=\W|$)/g, '$1<strong>$2</strong>');
     s = s.replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)/g, '$1<em>$2</em>').replace(/(^|\W)_(?=\S)([^_\n]*?\S)_(?=\W|$)/g, '$1<em>$2</em>');
-    s = s.replace(/~~(?=\S)([^\n]*?\S)~~/g, '<del>$1</del>');
-    s = cite(s);
+    return s.replace(/~~(?=\S)([^\n]*?\S)~~/g, '<del>$1</del>');
+  }
+  function inline(s) {
+    var codes = [], links = [];
+    s = s.replace(/`([^`\n]+)`/g, function (m, c) { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+    // Links are set aside before the rest is read, so that the _ and * of
+    // an address never turn into italics, nor the address into a broken link.
+    function keep(url, label) {
+      links.push('<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+      return '\u0001' + (links.length - 1) + '\u0001';
+    }
+    s = s.replace(MD_LINK, function (m, label, url) { return keep(url, emph(esc(label))); });
+    s = s.replace(URL_RE, function (m, angled, bare) {
+      if (angled) return keep(angled, esc(angled));
+      var t = trimUrl(bare);
+      return keep(t[0], esc(t[0])) + t[1];
+    });
+    s = cite(emph(esc(s)));
+    s = s.replace(/\u0001(\d+)\u0001/g, function (m, i) { return links[+i]; });
     return s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return '<code>' + esc(codes[+i]) + '</code>'; });
   }
   var LI = /^( *)([-*+]|\d{1,9}[.)])\s+(.*)$/, FENCE = /^ *(```+|~~~+)\s*([^\s`]*)/;
@@ -472,12 +496,11 @@
     return res.status + (res.statusText ? ' ' + res.statusText : '');
   }
   function today() { return new Date().toLocaleDateString(document.documentElement.lang || undefined, {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'}); }
-  var URLS = /https?:\/\/[^\s<>"'`)\]]+[^\s<>"'`)\].,;:!?]/g;
 
   // A short query for the search, written by the model from the
   // conversation; the message itself when it is short and the first.
   async function searchQuery(text, signal) {
-    var plain = text.replace(URLS, ' ').replace(/\s+/g, ' ').trim();
+    var plain = text.replace(URL_RE, ' ').replace(/\s+/g, ' ').trim();
     var prior = turns.filter(function (t) { return t.answer && !t.failed; }).slice(-2);
     if (!plain) return '';
     if (!prior.length && plain.split(' ').length <= 12) return plain.slice(0, 300);
@@ -507,11 +530,33 @@
     return plain.slice(0, 300);
   }
 
-  // What the model is told besides the message: the pages it links and,
-  // with the search on, what the web says. Shown as the turn's sources.
+  // «Abre el segundo enlace», «lee la fuente 3», «the first link», [2]: a
+  // source of the last answer, asked for by its number. The model cannot
+  // open a page by itself, so the chat reads it whole, as a pasted link.
+  var NTH = {primer: 1, primero: 1, primera: 1, segundo: 2, segunda: 2, tercer: 3, tercero: 3, tercera: 3,
+             cuarto: 4, cuarta: 4, quinto: 5, quinta: 5, first: 1, second: 2, third: 3, fourth: 4, fifth: 5};
+  var NOUN = '(?:enlace|link|fuente|source|resultado|result|referencia|reference|art[ií]culo|article)s?';
+  var BY_NUMBER = new RegExp('\\[(\\d{1,2})\\]|' + NOUN + '\\s*(?:n(?:[º°o.]|[uú]m(?:ero)?\\.?)\\s*)?(\\d{1,2})(?!\\d)|' +
+                             '(?<![\\wáéíóú])(' + Object.keys(NTH).join('|') + ')\\s+' + NOUN, 'gi');
+  function askedSources(turn) {
+    var k = turns.indexOf(turn), last = null;
+    while (--k >= 0) if (!turns[k].failed && (turns[k].sources || []).length) { last = turns[k]; break; }
+    if (!last) return [];
+    var out = [];
+    turn.text.replace(BY_NUMBER, function (all, bracket, number, word) {
+      var src = last.sources[(bracket || number ? parseInt(bracket || number, 10) : NTH[word.toLowerCase()]) - 1];
+      if (src && out.indexOf(src.url) < 0) out.push(src.url);
+      return all;
+    });
+    return out;
+  }
+
+  // What the model is told besides the message: the pages it links, or
+  // the sources of the last answer it asks for, and, with the search on,
+  // what the web says. Shown as the turn's sources.
   async function gather(turn, m, signal) {
     var found = [], links = [];
-    (turn.text.match(URLS) || []).forEach(function (u) { if (links.indexOf(u) < 0 && links.length < 3) links.push(u); });
+    urlsIn(turn.text).concat(askedSources(turn)).forEach(function (u) { if (links.indexOf(u) < 0 && links.length < 3) links.push(u); });
     for (var i = 0; i < links.length; i++) {
       var s = step(m, T.reading.replace('%(s)s', site(links[i])), 'live');
       try {
@@ -543,9 +588,14 @@
     showSources(m, turn.sources);
     if (!found.length) return '';
     var head = query ? 'Web search results for "' + query + '"' : 'Content of the linked pages';
+    // Told plainly what it has, the model neither pretends to have opened
+    // a page nor says it cannot see any.
+    var note = query ? ' Each search result gives the parts of its page that match the search; a result with only a short ' +
+      'summary is a page that could not be read. If they do not hold the answer, say so: the person can ask you to open a ' +
+      'source by its number («open the 2nd link») and its whole page will be given to you.' : '';
     return head + ' (today is ' + today() + '):\n\n' + found.map(function (f, k) {
       return '[' + (k + 1) + '] ' + f.title + '\n' + f.url + '\n' + f.text.trim();
-    }).join('\n\n') + '\n\nUse these sources where they help, cite them as [1], [2]…, and answer in the language of the question.';
+    }).join('\n\n') + '\n\nUse these sources where they help, cite them as [1], [2]…, and answer in the language of the question.' + note;
   }
 
   function contentOf(text, files, context) {
@@ -557,13 +607,22 @@
     if (!images.length) return body;
     return [{type: 'text', text: body || ' '}].concat(images.map(function (f) { return {type: 'image_url', image_url: {url: f.url}}; }));
   }
+  // What was read from the web for a turn goes in front of its message.
+  function withContext(content, context) {
+    if (!context) return content;
+    if (!Array.isArray(content)) return content ? context + '\n\n' + content : context;
+    return content.map(function (p, k) { return k === 0 && p.type === 'text' ? {type: 'text', text: context + '\n\n' + p.text} : p; });
+  }
   function messages(upto) {
-    var out = [];
-    turns.forEach(function (t) {
-      if (t === upto || t.failed || t.content == null) return;
-      out.push({role: 'user', content: t.content}, {role: 'assistant', content: t.answer || ''});
+    var out = [], before = turns.filter(function (t) { return t !== upto && !t.failed && t.content != null; });
+    before.forEach(function (t, k) {
+      // Older turns go without the pages read for them, or a few searches
+      // would fill the model's memory; the last one keeps them, for the
+      // questions that follow up on it.
+      out.push({role: 'user', content: withContext(t.content, k === before.length - 1 ? t.context : '')},
+               {role: 'assistant', content: t.answer || ''});
     });
-    out.push({role: 'user', content: upto.content});
+    out.push({role: 'user', content: withContext(upto.content, upto.context)});
     return out;
   }
 
@@ -594,7 +653,8 @@
     function later() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
     try {
       if (turn.content == null) {
-        turn.content = contentOf(turn.text, turn.files, await gather(turn, m, signal));
+        turn.context = await gather(turn, m, signal);
+        turn.content = contentOf(turn.text, turn.files, '');
         // Already in the message: not twice in the tab's storage.
         turn.files.forEach(function (f) { delete f.text; delete f.url; });
       } else showSources(m, turn.sources || []);

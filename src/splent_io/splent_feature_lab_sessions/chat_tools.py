@@ -8,16 +8,19 @@ be asked for: every address a name resolves to, and every redirect, has to
 be a public one.
 """
 
+import base64
+import binascii
 import codecs
 import html
 import io
 import ipaddress
 import re
 import socket
+import unicodedata
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from xml.etree import ElementTree
 
 import requests
@@ -28,6 +31,9 @@ MAX_PAGE_BYTES = 3 * 1024 * 1024
 MAX_REDIRECTS = 4
 PAGE_TIMEOUT = (4, 8)
 SEARCH_TIMEOUT = 10
+# How long the search waits for its pages: one that has not come by then
+# goes to the model with the search engine's summary alone.
+READ_DEADLINE = 12
 MAX_TEXT = 200_000
 
 
@@ -58,6 +64,42 @@ def check_url(url):
         raise ToolError(_l("that address does not exist")) from None
     if not infos or not all(_public(info[4][0]) for info in infos):
         raise ToolError(_l("that address is not on the internet"))
+    return url
+
+
+def real_url(url):
+    """The page a link leads to when it is a search engine's redirection
+    (DuckDuckGo, Google, Bing, Yahoo), which neither the portal nor a
+    person should have to go through; absolute when it came without its
+    scheme. Any other link as it is."""
+    url = (url or "").strip()
+    if url.startswith("//"):
+        url = "https:" + url
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    asked = parse_qs(parts.query)
+    target = ""
+    if host.endswith("duckduckgo.com") and parts.path.startswith("/l/"):
+        target = (asked.get("uddg") or [""])[0]
+    elif (
+        re.fullmatch(r"(www\.)?google(\.[a-z]{2,3}){1,2}", host)
+        and parts.path == "/url"
+    ):
+        target = (asked.get("q") or asked.get("url") or [""])[0]
+    elif host.endswith("bing.com") and parts.path.startswith("/ck/a"):
+        coded = (asked.get("u") or [""])[0]
+        if coded.startswith("a1"):
+            try:
+                target = base64.urlsafe_b64decode(
+                    coded[2:] + "=" * (-len(coded[2:]) % 4)
+                ).decode("utf-8", "replace")
+            except (binascii.Error, ValueError):
+                target = ""
+    elif host.endswith("search.yahoo.com"):
+        found = re.search(r"/RU=([^/]+)/", parts.path)
+        target = unquote(found.group(1)) if found else ""
+    if target.startswith(("http://", "https://")):
+        return target
     return url
 
 
@@ -381,6 +423,7 @@ def decode(data, content_type, html=False):
 
 def fetch(url, limit=MAX_TEXT):
     """{url, title, text} of a public web page, a PDF or a plain text file."""
+    url = real_url(url)
     session = requests.Session()
     session.trust_env = False
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "es,en;q=0.8"}
@@ -432,9 +475,118 @@ def fetch(url, limit=MAX_TEXT):
 # ---------------------------------------------------------------- search
 
 
-def search(base, query, language="", count=5, read=3, excerpt=3000):
+# Words of a question that say nothing of what it is about.
+STOPWORDS = {
+    "para",
+    "como",
+    "cómo",
+    "cual",
+    "cuál",
+    "cuales",
+    "donde",
+    "dónde",
+    "esta",
+    "este",
+    "esto",
+    "estos",
+    "estas",
+    "entre",
+    "sobre",
+    "desde",
+    "hasta",
+    "pero",
+    "porque",
+    "segun",
+    "tiene",
+    "tienen",
+    "hace",
+    "hacer",
+    "what",
+    "which",
+    "where",
+    "when",
+    "with",
+    "from",
+    "about",
+    "that",
+    "this",
+    "there",
+    "have",
+    "does",
+    "into",
+}
+
+
+def _words(text):
+    """The words of ``text``, lower case and without accents, each cut to
+    its first six letters so that «procesador» meets «procesadores»."""
+    plain = unicodedata.normalize("NFKD", text.lower())
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    return [word[:6] for word in re.findall(r"\w+", plain)]
+
+
+def _pieces(text, size=1000):
+    """The lines of a page's text, a long one cut where a sentence ends."""
+    out = []
+    for line in text.split("\n"):
+        while len(line) > size:
+            cut = line.rfind(". ", 0, size)
+            cut = cut + 1 if cut > size // 3 else size
+            out.append(line[:cut].strip())
+            line = line[cut:]
+        out.append(line.strip())
+    return out
+
+
+def passages(text, query, limit):
+    """What of a page's text bears on ``query``, in about ``limit``
+    characters: its opening, then the lines with most of the query's
+    words, in the page's order, a gap marked with «…». Only the opening of
+    a page would leave out what was asked when the page puts it further
+    down, as a long article or a table does."""
+    if len(text) <= limit:
+        return text
+    terms = set()
+    for whole in re.findall(r"\w+", query.lower()):
+        if (len(whole) > 3 or whole.isdigit()) and whole not in STOPWORDS:
+            terms.update(_words(whole))
+    pieces = _pieces(text)
+    keep, size = set(), 0
+    # The opening: the title, what the page is, the lead.
+    for index, piece in enumerate(pieces):
+        if size + len(piece) > limit // 5:
+            break
+        keep.add(index)
+        size += len(piece) + 1
+    matched = []
+    for index, piece in enumerate(pieces):
+        if index not in keep and piece:
+            score = len(terms & set(_words(piece)))
+            if score:
+                matched.append((-score, index))
+    for _score, index in sorted(matched):
+        if size + len(pieces[index]) <= limit:
+            keep.add(index)
+            size += len(pieces[index]) + 1
+    # Room left: the page from its opening on.
+    for index, piece in enumerate(pieces):
+        if index not in keep and size + len(piece) <= limit:
+            keep.add(index)
+            size += len(piece) + 1
+    out, last = [], -1
+    for index in sorted(keep):
+        if index > last + 1 and out:
+            out.append("…")
+        out.append(pieces[index])
+        last = index
+    return tidy("\n".join(out))[: limit + 200]
+
+
+def search(base, query, language="", count=5, read=5, excerpt=5000):
     """The web's top ``count`` results for ``query`` through SearXNG, the
-    first ``read`` of them with an excerpt of their page."""
+    first ``read`` of them with what their page says about it: the
+    engine's two-line summary alone left the model guessing, and it
+    cannot open a page by itself."""
     try:
         response = requests.get(
             base.rstrip("/") + "/search",
@@ -448,7 +600,7 @@ def search(base, query, language="", count=5, read=3, excerpt=3000):
         raise ToolError(_l("the search did not answer")) from None
     results, seen = [], set()
     for item in found:
-        url = item.get("url") or ""
+        url = real_url(item.get("url") or "")
         if not url.startswith(("http://", "https://")) or url in seen:
             continue
         seen.add(url)
@@ -465,11 +617,15 @@ def search(base, query, language="", count=5, read=3, excerpt=3000):
 
     def read_one(result):
         try:
-            result["text"] = fetch(result["url"], excerpt)["text"]
+            return passages(fetch(result["url"])["text"], query, excerpt)
         except ToolError:
-            pass
+            return ""
 
     if read and results:
-        with ThreadPoolExecutor(max_workers=read) as pool:
-            list(pool.map(read_one, results[:read]))
+        pool = ThreadPoolExecutor(max_workers=read)
+        reading = {pool.submit(read_one, result): result for result in results[:read]}
+        done, _late = wait(reading, timeout=READ_DEADLINE)
+        pool.shutdown(wait=False, cancel_futures=True)
+        for future in done:
+            reading[future]["text"] = future.result()
     return results

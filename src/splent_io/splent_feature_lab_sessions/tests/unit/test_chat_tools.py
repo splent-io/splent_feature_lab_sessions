@@ -146,7 +146,7 @@ def test_the_search_keeps_web_results_once_and_reads_the_first(monkeypatch):
         asked.update(url=url, params=params)
         return Answer()
 
-    def fetch(url, limit):
+    def fetch(url, limit=chat_tools.MAX_TEXT):
         if url == "https://b.example/":
             raise ToolError("no")
         return {"url": url, "title": "x", "text": "page of " + url}
@@ -170,6 +170,157 @@ def test_the_search_keeps_web_results_once_and_reads_the_first(monkeypatch):
             "text": "",
         },
     ]
+
+
+def _answer(results):
+    class Answer:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"results": results}
+
+    return lambda url, params, **kwargs: Answer()
+
+
+def test_the_search_reads_every_result_and_gives_what_bears_on_the_question(
+    monkeypatch,
+):
+    # The answer sits far down a long page: the model has to get it, not
+    # only the page's opening.
+    long_page = "\n".join(
+        ["Spark lab. An introduction to the machines."]
+        + [f"Unrelated paragraph number {n} about something else." for n in range(400)]
+        + ["The DGX Spark has 128 GB of unified memory."]
+        + [f"More filler {n}." for n in range(400)]
+    )
+    pages = {f"https://{n}.example/": long_page for n in range(5)}
+    monkeypatch.setattr(
+        chat_tools.requests,
+        "get",
+        _answer([{"url": url, "title": url} for url in pages]),
+    )
+    monkeypatch.setattr(
+        chat_tools,
+        "fetch",
+        lambda url, limit=chat_tools.MAX_TEXT: {
+            "url": url,
+            "title": "",
+            "text": pages[url],
+        },
+    )
+    results = chat_tools.search("http://searxng:8080", "memoria unified memory DGX")
+    assert len(results) == 5
+    for result in results:
+        assert result["text"].startswith("Spark lab.")
+        assert "The DGX Spark has 128 GB of unified memory." in result["text"]
+        assert "…" in result["text"]
+        assert len(result["text"]) <= 5000 + 200
+
+
+def test_the_search_does_not_wait_for_a_slow_page(monkeypatch):
+    import threading
+
+    let_go = threading.Event()
+
+    def fetch(url, limit=chat_tools.MAX_TEXT):
+        if url == "https://slow.example/":
+            let_go.wait(5)
+        return {"url": url, "title": "", "text": "page of " + url}
+
+    monkeypatch.setattr(
+        chat_tools.requests,
+        "get",
+        _answer(
+            [
+                {"url": "https://slow.example/", "title": "slow", "content": "s"},
+                {"url": "https://fast.example/", "title": "fast", "content": "f"},
+            ]
+        ),
+    )
+    monkeypatch.setattr(chat_tools, "fetch", fetch)
+    monkeypatch.setattr(chat_tools, "READ_DEADLINE", 0.5)
+    try:
+        results = chat_tools.search("http://searxng:8080", "q")
+    finally:
+        let_go.set()
+    assert [r["text"] for r in results] == ["", "page of https://fast.example/"]
+    assert results[0]["snippet"] == "s"
+
+
+def test_a_short_page_is_given_whole_and_a_long_one_by_its_opening_without_a_match():
+    assert chat_tools.passages("short text", "anything", 100) == "short text"
+    text = "\n".join(f"line {n} of the page" for n in range(500))
+    out = chat_tools.passages(text, "zzzz", 300)
+    assert out.startswith("line 0 of the page\nline 1 of the page")
+    assert "…" not in out
+    assert len(out) <= 300
+
+
+def test_words_meet_across_accents_and_endings():
+    out = chat_tools.passages(
+        "Inicio.\n" + "relleno sin nada\n" * 300 + "Los procesadores gráficos.\n",
+        "procesador grafico",
+        200,
+    )
+    assert "Los procesadores gráficos." in out
+
+
+@pytest.mark.parametrize(
+    "link, page",
+    [
+        (
+            "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fes.wikipedia.org%2Fwiki%2FSpark&rut=x",
+            "https://es.wikipedia.org/wiki/Spark",
+        ),
+        (
+            "//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2Fb%3Fc%3D1%26d%3D2",
+            "https://a.example/b?c=1&d=2",
+        ),
+        (
+            "https://www.google.com/url?q=https://a.example/x&sa=U",
+            "https://a.example/x",
+        ),
+        ("https://www.google.co.uk/url?url=https://a.example/y", "https://a.example/y"),
+        (
+            "https://www.bing.com/ck/a?!&&p=abc&u=a1aHR0cHM6Ly9hLmV4YW1wbGUvcGFnZT9xPTE&ntb=1",
+            "https://a.example/page?q=1",
+        ),
+        (
+            "https://r.search.yahoo.com/_ylt=A/RV=2/RE=1/RO=10/RU=https%3a%2f%2fa.example%2fz/RK=2/RS=x-",
+            "https://a.example/z",
+        ),
+        ("//a.example/path", "https://a.example/path"),
+        (
+            "https://a.example/wiki/Mercury_(planet)",
+            "https://a.example/wiki/Mercury_(planet)",
+        ),
+        (
+            "https://duckduckgo.com/l/?uddg=javascript%3Aalert(1)",
+            "https://duckduckgo.com/l/?uddg=javascript%3Aalert(1)",
+        ),
+    ],
+)
+def test_search_engine_redirections_lead_to_the_page(link, page):
+    assert chat_tools.real_url(link) == page
+
+
+def test_the_search_gives_the_pages_not_the_engines_redirections(monkeypatch):
+    monkeypatch.setattr(
+        chat_tools.requests,
+        "get",
+        _answer(
+            [
+                {
+                    "url": "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2F",
+                    "title": "a",
+                },
+                {"url": "https://a.example/", "title": "a again"},
+            ]
+        ),
+    )
+    results = chat_tools.search("http://searxng:8080", "q", read=0)
+    assert [r["url"] for r in results] == ["https://a.example/"]
 
 
 def test_pages_are_read_in_the_charset_they_say_or_in_utf8():
