@@ -473,27 +473,27 @@ def test_other_features_share_folders_with_a_session(test_client):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana)
 
-    def cpath(r):
+    def team(r):
         if r.user.email != "ana@us.es":
             return []
         return [
-            {"name": "cpath", "path": "/datos/cpath", "label": "Pathology slides"},
-            {"name": "cpath", "path": "/elsewhere", "label": "twice"},
+            {"name": "team", "path": "/datos/team", "label": "Shared notes"},
+            {"name": "team", "path": "/elsewhere", "label": "twice"},
         ]
 
     def broken(r):
         raise RuntimeError("boom")
 
     register_shared_folders(broken)
-    register_shared_folders(cpath)
+    register_shared_folders(team)
     try:
         (session,) = _agent(test_client, 1).get_json()["sessions"]
-        assert session["shared"] == [{"name": "cpath", "path": "/datos/cpath"}]
+        assert session["shared"] == [{"name": "team", "path": "/datos/team"}]
         login(test_client, "ana@us.es", "test1234")
         html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-        assert "<code>~/groups/cpath</code> Pathology slides" in html
+        assert "<code>~/groups/team</code> Shared notes" in html
     finally:
-        remove_shared_folders(cpath)
+        remove_shared_folders(team)
         remove_shared_folders(broken)
     assert _agent(test_client, 1).get_json()["sessions"][0]["shared"] == []
 

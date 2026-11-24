@@ -1433,7 +1433,7 @@ def test_a_model_downloaded_only_in_part_starts_online(agent, monkeypatch, tmp_p
 
 def _roots(tmp_path):
     datos = tmp_path / "datos"
-    (datos / "cpath" / "slides").mkdir(parents=True)
+    (datos / "team" / "notes").mkdir(parents=True)
     (tmp_path / "secret").mkdir()
     return datos
 
@@ -1443,20 +1443,20 @@ def test_only_folders_under_the_roots_are_shared(agent, tmp_path):
     (datos / "escape").symlink_to(tmp_path / "secret")
     session = _session(
         shared=[
-            {"name": "cpath", "path": str(datos / "cpath")},
-            {"name": "cpath", "path": str(datos / "cpath")},  # once
+            {"name": "team", "path": str(datos / "team")},
+            {"name": "team", "path": str(datos / "team")},  # once
             {"name": "out", "path": str(tmp_path / "secret")},  # not under a root
             {"name": "link", "path": str(datos / "escape")},  # a link out of it
-            {"name": "up", "path": str(datos / "cpath" / ".." / "..")},
+            {"name": "up", "path": str(datos / "team" / ".." / "..")},
             {"name": "gone", "path": str(datos / "nope")},  # not there
-            {"name": "rel", "path": "datos/cpath"},  # not absolute
-            {"name": "Bad Name", "path": str(datos / "cpath")},
-            {"name": "../x", "path": str(datos / "cpath")},
+            {"name": "rel", "path": "datos/team"},  # not absolute
+            {"name": "Bad Name", "path": str(datos / "team")},
+            {"name": "../x", "path": str(datos / "team")},
             "not a dict",
         ]
     )
     assert agent.shared_folders(session, [str(datos)]) == [
-        ("cpath", str(datos / "cpath"))
+        ("team", str(datos / "team"))
     ]
     assert agent.shared_folders(session, []) == []  # no roots, nothing
     assert agent.shared_folders(_session(), [str(datos)]) == []
@@ -1481,24 +1481,24 @@ def test_the_lab_mounts_the_groups_data_read_only(agent, monkeypatch, tmp_path):
         mode="code",
         model=None,
         shared=[
-            {"name": "cpath", "path": str(datos / "cpath")},
+            {"name": "team", "path": str(datos / "team")},
             {"name": "out", "path": str(tmp_path / "secret")},
         ],
     )
     args = _lab_args(agent, monkeypatch, tmp_path, session, f" {datos} , ")
-    assert f"{datos / 'cpath'}:/lab/groups/cpath:ro" in args
+    assert f"{datos / 'team'}:/lab/groups/team:ro" in args
     assert not any("secret" in str(a) for a in args)
     script = args[-1]
-    assert 'ln -sfn /lab/groups/cpath "$HOME/groups/cpath"' in script
+    assert 'ln -sfn /lab/groups/team "$HOME/groups/team"' in script
     notebook = json.loads(
         (tmp_path / "root" / "7" / "home" / "Welcome.ipynb").read_text()
     )
-    assert "`groups/cpath`" in "".join(notebook["cells"][0]["source"])
+    assert "`groups/team`" in "".join(notebook["cells"][0]["source"])
 
 
 def test_without_roots_on_the_machine_nothing_is_shared(agent, monkeypatch, tmp_path):
     datos = _roots(tmp_path)
-    session = _session(shared=[{"name": "cpath", "path": str(datos / "cpath")}])
+    session = _session(shared=[{"name": "team", "path": str(datos / "team")}])
     args = _lab_args(agent, monkeypatch, tmp_path, session, "")
     assert not any("/lab/groups" in str(a) for a in args)
     assert "groups" not in args[-1]
