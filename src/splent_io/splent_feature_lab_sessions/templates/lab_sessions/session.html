@@ -40,9 +40,12 @@
 .ls-example { background: #0f1724; color: #e3e8f0; border-radius: .45rem; padding: .8rem 1rem; font-size: .78rem; overflow-x: auto; margin: .5rem 0 0; }
 </style>
 
+{# reservations gives where to change the booking (longer, shorter); an
+   older one without it gives nothing and the links are left out. #}
+{% set change_url = reservations_change_url(reservation) if reservations_change_url is defined else none %}
 <div class="ls" id="ls" data-state-url="{{ url_for('lab_sessions.state', reservation_id=reservation.id) }}">
   <h1 class="h2 mb-1"><b>{{ _('Your session') }}</b></h1>
-  <p class="text-muted">{{ reservation.model if reservation.mode == 'model' else _('JupyterLab with the GPU') }} · {{ nodes_label(reservation.node_list) if nodes_label is defined else reservation.nodes }} · {{ _('%(gb)s GB', gb=reservation.memory_gb) }} · {{ _('until %(time)s', time=pretty(reservation.end, false)) }}</p>
+  <p class="text-muted">{{ reservation.model if reservation.mode == 'model' else _('JupyterLab with the GPU') }} · {{ nodes_label(reservation.node_list) if nodes_label is defined else reservation.nodes }} · {{ _('%(gb)s GB', gb=reservation.memory_gb) }} · {{ _('until %(time)s', time=pretty(reservation.end, false)) }}{% if change_url %} · <a href="{{ change_url }}">{{ _('change') }}</a>{% endif %}</p>
 
   <div class="ls-card">
     <h2>{{ _('What is running') }}</h2>
@@ -69,7 +72,10 @@
       <a class="btn btn-outline-primary{% if state.model != 'ready' %} disabled{% endif %}" data-ls-open="model" href="{{ url_for('lab_sessions.chat', reservation_id=reservation.id) }}">{{ _('Chat with the model') }}</a>
       {% endif %}
       {% set r = reservation %}{% set back = url_for('lab_sessions.mine') %}{% set small = false %}
-      <span class="ms-auto">{% include 'lab_sessions/_end_form.html' %}</span>
+      <span class="ms-auto d-inline-flex flex-wrap gap-2">
+        {% if change_url %}<a class="btn btn-outline-secondary" href="{{ change_url }}">{{ _('More or less time') }}</a>{% endif %}
+        {% include 'lab_sessions/_end_form.html' %}
+      </span>
     </div>
   </div>
 

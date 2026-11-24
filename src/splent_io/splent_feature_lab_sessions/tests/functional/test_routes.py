@@ -432,6 +432,38 @@ def test_a_session_can_be_ended_from_its_page(test_client):
     assert _agent(test_client, 1).get_json()["sessions"] == []
 
 
+def _changes(client):
+    """Whether the reservations in the app can change a booking (an older
+    one cannot, and the pages then offer nothing)."""
+    return "reservations.change" in client.application.view_functions
+
+
+def test_a_session_offers_more_or_less_time(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    change = f'href="/bookings/{rid}/change?back=/sessions/{rid}"'
+    page = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    listed = test_client.get("/sessions").get_data(as_text=True)
+    if _changes(test_client):
+        assert page.count(change) == 2  # next to «until» and with the actions
+        assert f'href="/bookings/{rid}/change?back=/sessions"' in listed
+    else:
+        assert f"/bookings/{rid}/change" not in page + listed
+
+
+def test_a_booking_not_on_yet_can_be_brought_forward(test_client):
+    ana = _user(test_client, "ana@us.es")
+    later = _booking(test_client, ana, starts=5)
+    over = _booking(test_client, ana, starts=-4, hours=1)
+    login(test_client, "ana@us.es", "test1234")
+    early = test_client.get(f"/sessions/{later}").get_data(as_text=True)
+    late = test_client.get(f"/sessions/{over}").get_data(as_text=True)
+    if _changes(test_client):
+        assert f"/bookings/{later}/change" in early
+    assert f"/bookings/{over}/change" not in late
+
+
 def test_the_agents_say_which_models_they_have_downloaded(test_client):
     from splent_io.splent_feature_lab_sessions.services import cached_by_node
     from splent_io.splent_feature_reservations.registry import cached_where

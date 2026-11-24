@@ -24,6 +24,8 @@
                 <div class="d-inline-flex flex-wrap gap-2 justify-content-end">
                 {% if on %}
                 <a class="btn btn-primary btn-sm" href="{{ url_for('lab_sessions.session', reservation_id=r.id) }}">{{ _('Open') }}</a>
+                {% set change_url = reservations_change_url(r) if reservations_change_url is defined else none %}
+                {% if change_url %}<a class="btn btn-outline-secondary btn-sm" href="{{ change_url }}">{{ _('More or less time') }}</a>{% endif %}
                 {% set back = request.path %}{% set small = true %}{% include 'lab_sessions/_end_form.html' %}
                 {% else %}
                 {% set minutes = ((r.end - r.start).total_seconds() / 60)|round|int %}
