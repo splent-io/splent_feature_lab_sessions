@@ -62,6 +62,15 @@
       <div class="ls-what"><b>JupyterLab</b></div>
       {{ badge('console', state.console) }}
     </div>
+    {% if shared %}
+    <div class="ls-row">
+      <div class="ls-what"><b>{{ _("Your groups' data") }}</b>
+        <small>{{ _('Read only: read it from there and save what you make in storage/.') }}</small>
+        <ul class="ls-files mt-2">{% for f in shared %}<li><code>~/groups/{{ f.name }}</code> {{ f.label }}</li>{% endfor %}</ul>
+      </div>
+      <span class="badge bg-secondary">{{ _('read only') }}</span>
+    </div>
+    {% endif %}
     {% if resumed %}<p class="small text-muted mt-2 mb-0">{{ _('This session continues session %(num)s: its files are in your home.', num=resumed) }}</p>{% endif %}
     {% if reservation.node_list|length > 1 %}
     <p class="small text-muted mt-2 mb-0">{{ _('Only the first machine of the booking is used.') }}</p>

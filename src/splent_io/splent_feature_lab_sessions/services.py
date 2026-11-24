@@ -387,6 +387,43 @@ def _username(user) -> str:
     return (name or "user")[:24]
 
 
+#: Other features' additions to a session (register_shared_folders).
+_shared_sources: list = []
+
+
+def register_shared_folders(source):
+    """Let another feature share folders with sessions: ``source(r)`` gives,
+    for the booking ``r``, a list of {"name", "path", "label"}: mounted
+    read only as ~/groups/<name> from ``path`` on the booking's machine
+    (where the machine's SPARK_SESSIONS_SHARED_ROOTS allows it), and shown
+    on the session page with ``label``. A source that fails is left out."""
+    if all(s is not source for s in _shared_sources):
+        _shared_sources.append(source)
+
+
+def remove_shared_folders(source):
+    _shared_sources[:] = [s for s in _shared_sources if s is not source]
+
+
+def shared_folders(r) -> list[dict]:
+    """What the sources share with the booking ``r``: each name once."""
+    out, names = [], set()
+    for source in list(_shared_sources):
+        try:
+            items = source(r) or []
+        except Exception:
+            current_app.logger.exception("a shared-folders source failed")
+            continue
+        for item in items:
+            name = str(item.get("name") or "")
+            path = str(item.get("path") or "")
+            if not name or not path or name in names:
+                continue
+            names.add(name)
+            out.append({"name": name, "path": path, "label": item.get("label") or name})
+    return out
+
+
 class LabSessionService(BaseService):
     def __init__(self):
         super().__init__(LabSessionRepository())
@@ -484,6 +521,10 @@ class LabSessionService(BaseService):
                     "restore": f"session-{resumes[r.id]}"
                     if r.id in resumes and uid
                     else None,
+                    "shared": [
+                        {"name": f["name"], "path": f["path"]}
+                        for f in shared_folders(r)
+                    ],
                 }
             )
         return sessions
@@ -777,6 +818,9 @@ __all__ = [
     "booking_of_key",
     "console_token",
     "ports",
+    "register_shared_folders",
+    "remove_shared_folders",
+    "shared_folders",
 ]
 
 

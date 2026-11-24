@@ -36,6 +36,7 @@ from splent_io.splent_feature_lab_sessions.services import (
     resumed_from,
     saved_folder,
     saved_ids,
+    shared_folders,
     utcnow,
 )
 
@@ -119,6 +120,7 @@ def session(reservation_id):
                 else None,
                 base_url=request.host_url.rstrip("/") + "/v1",
                 resumed=resumed_from(reservation.id),
+                shared=shared_folders(reservation),
                 local_models=models_on(reservation.node_list[0])
                 if reservation.mode != "model" and reservation.node_list
                 else [],

@@ -464,6 +464,40 @@ def test_a_booking_not_on_yet_can_be_brought_forward(test_client):
     assert f"/bookings/{over}/change" not in late
 
 
+def test_other_features_share_folders_with_a_session(test_client):
+    from splent_io.splent_feature_lab_sessions.services import (
+        register_shared_folders,
+        remove_shared_folders,
+    )
+
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+
+    def cpath(r):
+        if r.user.email != "ana@us.es":
+            return []
+        return [
+            {"name": "cpath", "path": "/datos/cpath", "label": "Pathology slides"},
+            {"name": "cpath", "path": "/elsewhere", "label": "twice"},
+        ]
+
+    def broken(r):
+        raise RuntimeError("boom")
+
+    register_shared_folders(broken)
+    register_shared_folders(cpath)
+    try:
+        (session,) = _agent(test_client, 1).get_json()["sessions"]
+        assert session["shared"] == [{"name": "cpath", "path": "/datos/cpath"}]
+        login(test_client, "ana@us.es", "test1234")
+        html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+        assert "<code>~/groups/cpath</code> Pathology slides" in html
+    finally:
+        remove_shared_folders(cpath)
+        remove_shared_folders(broken)
+    assert _agent(test_client, 1).get_json()["sessions"][0]["shared"] == []
+
+
 def test_the_agents_say_which_models_they_have_downloaded(test_client):
     from splent_io.splent_feature_lab_sessions.services import cached_by_node
     from splent_io.splent_feature_reservations.registry import cached_where

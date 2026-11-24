@@ -32,8 +32,11 @@ SPARK_AGENT_TOKEN, shared with spark-agent) and /etc/spark-sessions.env
 SPARK_SESSIONS_MAX_MODEL_LEN, the images (SPARK_SESSIONS_VLLM_IMAGE,
 SPARK_SESSIONS_VLLM_NEXT_IMAGE for the models the first cannot serve yet,
 SPARK_SESSIONS_LLAMA_IMAGE, SPARK_SESSIONS_LAB_IMAGE), SPARK_SESSIONS_TZ, default
-Europe/Madrid: the clock the containers show). Secrets reach the containers
-through 0600 env files, never through the command line.
+Europe/Madrid: the clock the containers show), SPARK_SESSIONS_SHARED_ROOTS
+(the folders under which a group's data may be, comma separated: what the
+portal asks to share is mounted read only in ~/groups only if it is an
+existing folder under one of them; empty, nothing is). Secrets reach the
+containers through 0600 env files, never through the command line.
 """
 
 import json
@@ -52,7 +55,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -73,7 +76,11 @@ COMPILE_CACHES = (
 #: What is not worth keeping from a home: caches the next session rebuilds.
 NOT_SAVED = {".cache", "__pycache__", ".ipynb_checkpoints", ".triton", ".nv"}
 #: The top of the home: the links the session makes again.
-NOT_SAVED_TOP = {"storage", "models-readonly", "models"}
+NOT_SAVED_TOP = {"storage", "models-readonly", "models", "groups"}
+#: The name a shared folder takes in ~/groups.
+SHARED_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+#: At most this many shared folders in a session.
+MAX_SHARED = 20
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
 
@@ -1108,13 +1115,21 @@ def example_model(models, memory_gb):
     return min(fits)[1] if fits else None
 
 
-def welcome_notebook(session, models=()):
+def welcome_notebook(session, models=(), shared=()):
     """A first notebook for the home: where things are and how to call the
     model, or (a code session) which models are here and how to load one."""
+    groups = ""
+    if shared:
+        names = ", ".join(f"`groups/{n}`" for n in shared)
+        groups = (
+            f"- **{names}**: your groups' data, read only. Read it from there"
+            " and save what you make in `storage/`.\n"
+        )
     cells = [
         "# Your Spark session\n\n"
         "- **`storage/`** is your own folder: what you save there stays.\n"
-        "- **`models-readonly/`** holds the models already downloaded on the"
+        + groups
+        + "- **`models-readonly/`** holds the models already downloaded on the"
         " machine: load them from there, but save your work elsewhere.\n"
         "- When the booking ends, everything else (this notebook too) is kept in"
         " `storage/past-sessions/`, and «Continue» on the Sessions page picks"
@@ -1301,7 +1316,31 @@ def saved_note(session, skipped, max_file_gb, max_gb):
     return "\n".join(lines) + "\n"
 
 
-def lab_script(session):
+def shared_folders(session, roots):
+    """The folders the portal asks to share with ``session`` that may be
+    shared: [(name, real path)], each an existing folder under one of
+    ``roots`` (real paths too), with a name fit for ~/groups, once. The
+    portal is trusted with whom, never with where: anything else is left
+    out, so a portal that is wrong (or broken into) mounts nothing else."""
+    allowed = [os.path.realpath(r) for r in roots if r and os.path.isabs(r)]
+    out, names = [], set()
+    for item in (session.get("shared") or [])[:MAX_SHARED]:
+        if not isinstance(item, dict):
+            continue
+        name, path = str(item.get("name") or ""), str(item.get("path") or "")
+        if not SHARED_NAME.match(name) or name in names or not os.path.isabs(path):
+            continue
+        real = os.path.realpath(path)
+        if not os.path.isdir(real):
+            continue
+        if not any(real == root or real.startswith(root + os.sep) for root in allowed):
+            continue
+        names.add(name)
+        out.append((name, real))
+    return out
+
+
+def lab_script(session, shared=()):
     lines = [
         "set -e",
         '[ -d /lab/storage ] && ln -sfn /lab/storage "$HOME/storage" || true',
@@ -1310,6 +1349,10 @@ def lab_script(session):
         '[ -L "$HOME/models" ] && rm -f "$HOME/models" || true',
         'ln -sfn /lab/models "$HOME/models-readonly"',
     ]
+    if shared:
+        # The groups' folders, read only, each as ~/groups/<name>.
+        lines.append('mkdir -p "$HOME/groups"')
+        lines += [f'ln -sfn /lab/groups/{n} "$HOME/groups/{n}"' for n in shared]
     restore = session.get("restore")
     if restore and re.fullmatch(r"session-\d{1,10}", str(restore)):
         # Continuing an earlier session: its kept files come back, once, as
@@ -1423,6 +1466,12 @@ class Agent:
         self.lab_image = env.get(
             "SPARK_SESSIONS_LAB_IMAGE", "nvcr.io/nvidia/pytorch:26.09-py3"
         )
+        #: Where a group's data may be (SHARED_ROOTS): nothing outside.
+        self.shared_roots = [
+            r.strip()
+            for r in env.get("SPARK_SESSIONS_SHARED_ROOTS", "").split(",")
+            if r.strip()
+        ]
         self.interval = max(float(env.get("SPARK_SESSIONS_INTERVAL", "10") or 10), 3.0)
         self.wanted = []
         #: Nothing is removed before the portal has answered once: a machine
@@ -1669,6 +1718,7 @@ class Agent:
                 return
             user = session["user"]
             uid = int(session.get("uid") or NOBODY_UID)
+            shared = shared_folders(session, self.shared_roots)
             home = os.path.join(folder, "home")
             fresh = not os.path.isdir(home)
             os.makedirs(home, exist_ok=True)
@@ -1707,7 +1757,9 @@ class Agent:
                 with open(notebook, "w", encoding="utf-8") as fh:
                     json.dump(
                         welcome_notebook(
-                            session, () if session.get("model") else local_models()
+                            session,
+                            () if session.get("model") else local_models(),
+                            [n for n, _real in shared],
                         ),
                         fh,
                         ensure_ascii=False,
@@ -1761,6 +1813,8 @@ class Agent:
             if session.get("uid") and os.path.isdir(own):
                 # Only the owner's folder: the others' names stay unseen.
                 args += ["-v", f"{own}:/lab/storage"]
+            for shared_name, real in shared:
+                args += ["-v", f"{real}:/lab/groups/{shared_name}:ro"]
             if session.get("mode") == "code":
                 args += [
                     "--device",
@@ -1770,7 +1824,12 @@ class Agent:
                 ]
             else:
                 args += ["--memory", "16g"]
-            args += [self.lab_image, "bash", "-c", lab_script(session)]
+            args += [
+                self.lab_image,
+                "bash",
+                "-c",
+                lab_script(session, [n for n, _real in shared]),
+            ]
         code, out = docker(*args, timeout=120)
         if code != 0:
             log(f"spark-sessions: could not start {name}: {out.strip()[-300:]}")

@@ -1426,3 +1426,83 @@ def test_a_model_downloaded_only_in_part_starts_online(agent, monkeypatch, tmp_p
         agent, monkeypatch, tmp_path, "thinkingmachines/Inkling-2-Mini"
     )
     assert "HF_HUB_OFFLINE" not in env
+
+
+# -- a group's data, read only -------------------------------------------------
+
+
+def _roots(tmp_path):
+    datos = tmp_path / "datos"
+    (datos / "cpath" / "slides").mkdir(parents=True)
+    (tmp_path / "secret").mkdir()
+    return datos
+
+
+def test_only_folders_under_the_roots_are_shared(agent, tmp_path):
+    datos = _roots(tmp_path)
+    (datos / "escape").symlink_to(tmp_path / "secret")
+    session = _session(
+        shared=[
+            {"name": "cpath", "path": str(datos / "cpath")},
+            {"name": "cpath", "path": str(datos / "cpath")},  # once
+            {"name": "out", "path": str(tmp_path / "secret")},  # not under a root
+            {"name": "link", "path": str(datos / "escape")},  # a link out of it
+            {"name": "up", "path": str(datos / "cpath" / ".." / "..")},
+            {"name": "gone", "path": str(datos / "nope")},  # not there
+            {"name": "rel", "path": "datos/cpath"},  # not absolute
+            {"name": "Bad Name", "path": str(datos / "cpath")},
+            {"name": "../x", "path": str(datos / "cpath")},
+            "not a dict",
+        ]
+    )
+    assert agent.shared_folders(session, [str(datos)]) == [
+        ("cpath", str(datos / "cpath"))
+    ]
+    assert agent.shared_folders(session, []) == []  # no roots, nothing
+    assert agent.shared_folders(_session(), [str(datos)]) == []
+
+
+def _lab_args(agent, monkeypatch, tmp_path, session, roots):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path / "root"))
+    monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "warehouse"))
+    monkeypatch.setattr(agent.os, "chown", lambda *a: None)
+    calls = []
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: (calls.append(a), (0, ""))[1])
+    bot = agent.Agent(
+        {"SPARK_SESSIONS_ADDRESS": "10.0.0.1", "SPARK_SESSIONS_SHARED_ROOTS": roots}
+    )
+    bot.start("spark-s7-lab", session)
+    return [a for a in calls if "run" in a][-1]
+
+
+def test_the_lab_mounts_the_groups_data_read_only(agent, monkeypatch, tmp_path):
+    datos = _roots(tmp_path)
+    session = _session(
+        mode="code",
+        model=None,
+        shared=[
+            {"name": "cpath", "path": str(datos / "cpath")},
+            {"name": "out", "path": str(tmp_path / "secret")},
+        ],
+    )
+    args = _lab_args(agent, monkeypatch, tmp_path, session, f" {datos} , ")
+    assert f"{datos / 'cpath'}:/lab/groups/cpath:ro" in args
+    assert not any("secret" in str(a) for a in args)
+    script = args[-1]
+    assert 'ln -sfn /lab/groups/cpath "$HOME/groups/cpath"' in script
+    notebook = json.loads(
+        (tmp_path / "root" / "7" / "home" / "Welcome.ipynb").read_text()
+    )
+    assert "`groups/cpath`" in "".join(notebook["cells"][0]["source"])
+
+
+def test_without_roots_on_the_machine_nothing_is_shared(agent, monkeypatch, tmp_path):
+    datos = _roots(tmp_path)
+    session = _session(shared=[{"name": "cpath", "path": str(datos / "cpath")}])
+    args = _lab_args(agent, monkeypatch, tmp_path, session, "")
+    assert not any("/lab/groups" in str(a) for a in args)
+    assert "groups" not in args[-1]
+
+
+def test_the_groups_data_is_never_kept_with_the_home(agent, tmp_path):
+    assert "groups" in agent.NOT_SAVED_TOP
