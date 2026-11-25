@@ -19,6 +19,9 @@ containers, labelled ``spark.session=<id>``:
   in /var/lib/spark-sessions/<id>. When the session is over that home is
   copied, as the owner, to ~/storage/past-sessions/session-<id> and then
   deleted; a session that continues an earlier one starts with its copy.
+  Its memory is the booking's for code (16 GB beside a model) and follows
+  the booking when the portal changes it while the lab runs; what the lab
+  uses, in RAM and on the GPU, goes with its report.
 
 Both listen only on SPARK_SESSIONS_ADDRESS (the WireGuard address the
 portal's gateway reaches): nobody gets to them but through the portal.
@@ -55,10 +58,12 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
+CGROUP = "/sys/fs/cgroup"
+GIB = 2**30
 LABEL = "spark.session"
 NOBODY_UID = 2999
 PAST = "past-sessions"
@@ -1004,6 +1009,65 @@ def gpu_processes(text):
     return pids
 
 
+def gpu_memory(text):
+    """What each process holds on the GPU, in MiB, from nvidia-smi
+    (``pid, used_memory``); one it gives no figure for is left out."""
+    held = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            held[int(parts[0])] = int(parts[1])
+    return held
+
+
+def container_of(pid):
+    """The full id of the container a process runs in; "" if none."""
+    try:
+        with open(f"/proc/{pid}/cgroup") as fh:
+            found = re.search(r"docker[-/]([0-9a-f]{64})", fh.read())
+    except OSError:
+        return ""
+    return found.group(1) if found else ""
+
+
+def lab_memory_gb(session):
+    """The memory of a session's lab, in GiB: what was booked when it is
+    for code, 16 beside a model."""
+    if session.get("mode") == "code":
+        return max(int(session.get("memory_gb") or 0), 4)
+    return 16
+
+
+def memory_used(current, stat_text, key="inactive_file"):
+    """Bytes in use as docker stats counts them: the cgroup's memory less
+    the file cache nobody has touched lately, which the kernel takes back
+    first."""
+    for line in stat_text.splitlines():
+        name, _, value = line.partition(" ")
+        if name == key and value.strip().isdigit():
+            return max(current - int(value), 0)
+    return current
+
+
+def cgroup_memory_used(cid, root=CGROUP):
+    """Bytes a container uses (memory_used); None if its cgroup is not
+    where docker puts it with systemd, with cgroupfs or with cgroup v1."""
+    for folder, current, key in (
+        (f"{root}/system.slice/docker-{cid}.scope", "memory.current", "inactive_file"),
+        (f"{root}/docker/{cid}", "memory.current", "inactive_file"),
+        (f"{root}/memory/docker/{cid}", "memory.usage_in_bytes", "total_inactive_file"),
+    ):
+        try:
+            with open(os.path.join(folder, current)) as fh:
+                used = int(fh.read())
+            with open(os.path.join(folder, "memory.stat")) as fh:
+                stat = fh.read()
+        except (OSError, ValueError):
+            continue
+        return memory_used(used, stat, key)
+    return None
+
+
 def who_runs(pid, containers=None):
     """Whose a process is: its user, its container (by name, from
     ``containers``, short id to name) and its command line."""
@@ -1502,6 +1566,8 @@ class Agent:
         self.started_at = {}
         self.shown = {}
         self.downloading = set()
+        #: What each code lab uses now (session id to its report's fields).
+        self.memory = {}
         self.timings_file = os.path.join(ROOT, "start-times.json")
         try:
             with open(self.timings_file) as fh:
@@ -1816,14 +1882,8 @@ class Agent:
             for shared_name, real in shared:
                 args += ["-v", f"{real}:/lab/groups/{shared_name}:ro"]
             if session.get("mode") == "code":
-                args += [
-                    "--device",
-                    "nvidia.com/gpu=all",
-                    "--memory",
-                    f"{max(int(session['memory_gb']), 4)}g",
-                ]
-            else:
-                args += ["--memory", "16g"]
+                args += ["--device", "nvidia.com/gpu=all"]
+            args += ["--memory", f"{lab_memory_gb(session)}g"]
             args += [
                 self.lab_image,
                 "bash",
@@ -1953,6 +2013,7 @@ class Agent:
             )
         ):
             out["console"] = "ready"
+        out.update(self.memory.get(sid, {}))
         if session.get("model"):
             name = f"spark-s{sid}-model"
             model = containers.get(name)
@@ -2070,6 +2131,10 @@ class Agent:
         self.split_big()
         containers = present()
         try:
+            self.fit_memory(wanted, containers)
+        except Exception as e:
+            log(f"spark-sessions: memory check: {type(e).__name__}: {e}")
+        try:
             self.watch_mining(wanted, containers)
         except Exception as e:  # a look that failed is no reason to stop
             log(f"spark-sessions: mining check: {type(e).__name__}: {e}")
@@ -2078,6 +2143,66 @@ class Agent:
         except Exception as e:
             log(f"spark-sessions: GPU check: {type(e).__name__}: {e}")
         return [self.report(s, containers) for s in wanted]
+
+    def fit_memory(self, wanted, containers):
+        """Give each code lab the memory its booking has now (the portal
+        may change it while the lab runs) and keep what it uses, in RAM
+        and on the GPU, for its report. Lowering it below what the lab
+        uses makes the kernel stop its biggest process, as when it goes
+        over what was booked: the portal does not offer that."""
+        memory = {}
+        held = None
+        for session in wanted:
+            sid = int(session["id"])
+            name = f"spark-s{sid}-lab"
+            if session.get("mode") != "code" or not (containers.get(name) or (0, 0))[1]:
+                continue
+            code, text = docker(
+                "inspect", "-f", "{{.Id}} {{.HostConfig.Memory}}", name, timeout=10
+            )
+            try:
+                cid, limit = text.split()
+                limit = int(limit)
+            except ValueError:
+                continue
+            if code != 0:
+                continue
+            gb = lab_memory_gb(session)
+            if limit and limit != gb * GIB:
+                code, out = docker(
+                    "update",
+                    "--memory",
+                    f"{gb}g",
+                    "--memory-swap",
+                    f"{2 * gb}g",
+                    name,
+                    timeout=30,
+                )
+                if code == 0:
+                    log(f"spark-sessions: {name} has {gb} GB now (had {limit / GIB:g})")
+                    limit = gb * GIB
+                else:
+                    log(
+                        f"spark-sessions: could not give {name} {gb} GB: {out.strip()[-300:]}"
+                    )
+                    self.problem(
+                        "agent", f"{name}: {gb} GB: {out.strip()[-200:]}", out, session
+                    )
+            if held is None:
+                held = {}
+                for pid, mib in gpu_memory(
+                    nvidia_smi("--query-compute-apps=pid,used_memory")
+                ).items():
+                    owner = container_of(pid)
+                    held[owner] = held.get(owner, 0) + mib
+            used = cgroup_memory_used(cid)
+            memory[sid] = {
+                "memory_limit_mb": limit // 2**20,
+                "gpu_memory_mb": held.get(cid, 0),
+            }
+            if used is not None:
+                memory[sid]["memory_used_mb"] = used // 2**20
+        self.memory = memory
 
     def watch_mining(self, wanted, containers):
         """Stop whatever mines in a lab and tell the admin who it was."""

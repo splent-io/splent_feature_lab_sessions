@@ -1506,3 +1506,124 @@ def test_without_roots_on_the_machine_nothing_is_shared(agent, monkeypatch, tmp_
 
 def test_the_groups_data_is_never_kept_with_the_home(agent, tmp_path):
     assert "groups" in agent.NOT_SAVED_TOP
+
+
+# -- memory of a lab that runs --------------------------------------------
+
+CID = "a" * 64
+
+
+def test_a_lab_has_what_was_booked_for_code_and_16_gb_beside_a_model(agent):
+    assert agent.lab_memory_gb(_session(mode="code", memory_gb=32)) == 32
+    assert agent.lab_memory_gb(_session(mode="code", memory_gb=2)) == 4
+    assert agent.lab_memory_gb(_session()) == 16
+
+
+def test_memory_in_use_leaves_out_the_cache_nobody_touched(agent):
+    stat = "anon 100\ninactive_file 300\nactive_file 50\n"
+    assert agent.memory_used(1000, stat) == 700
+    assert agent.memory_used(1000, "anon 100\n") == 1000
+    assert agent.memory_used(100, "inactive_file 300\n") == 0
+
+
+@pytest.mark.parametrize(
+    "folder,current,key",
+    [
+        (f"system.slice/docker-{CID}.scope", "memory.current", "inactive_file"),
+        (f"docker/{CID}", "memory.current", "inactive_file"),
+        (f"memory/docker/{CID}", "memory.usage_in_bytes", "total_inactive_file"),
+    ],
+)
+def test_the_memory_of_a_container_is_read_from_its_cgroup(
+    agent, tmp_path, folder, current, key
+):
+    where = tmp_path / folder
+    where.mkdir(parents=True)
+    (where / current).write_text("5000\n")
+    (where / "memory.stat").write_text(f"{key} 1000\n")
+    assert agent.cgroup_memory_used(CID, str(tmp_path)) == 4000
+    assert agent.cgroup_memory_used("b" * 64, str(tmp_path)) is None
+
+
+def test_gpu_memory_by_process_comes_from_nvidia_smi(agent):
+    text = "4300, 30000\n4400, [N/A]\nno, 1\n4500, 12\n"
+    assert agent.gpu_memory(text) == {4300: 30000, 4500: 12}
+
+
+def _lab(agent, monkeypatch, tmp_path, limit_gb, update=(0, "")):
+    """A bot with a code lab running under ``limit_gb``; the docker calls
+    it makes are kept."""
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "inspect":
+            return 0, f"{CID} {limit_gb * 2**30}\n"
+        if args[0] == "update":
+            return update
+        return 0, ""
+
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    monkeypatch.setattr(agent, "docker", fake)
+    monkeypatch.setattr(agent, "nvidia_smi", lambda *q: "4300, 2048\n4400, 100\n")
+    monkeypatch.setattr(
+        agent, "container_of", lambda pid: CID if pid == 4300 else "c" * 64
+    )
+    monkeypatch.setattr(agent, "cgroup_memory_used", lambda cid: 3 * 2**30)
+    bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1"})
+    return bot, calls
+
+
+RUNNING = {"spark-s7-lab": (7, True)}
+
+
+def test_a_lab_whose_booking_changed_gets_its_new_memory(agent, monkeypatch, tmp_path):
+    bot, calls = _lab(agent, monkeypatch, tmp_path, 64)
+    bot.fit_memory([_session(mode="code", model=None, memory_gb=16)], RUNNING)
+    assert (
+        "update",
+        "--memory",
+        "16g",
+        "--memory-swap",
+        "32g",
+        "spark-s7-lab",
+    ) in calls
+    assert bot.memory[7] == {
+        "memory_limit_mb": 16 * 1024,
+        "gpu_memory_mb": 2048,
+        "memory_used_mb": 3 * 1024,
+    }
+
+
+def test_a_lab_with_what_was_booked_is_left_alone(agent, monkeypatch, tmp_path):
+    bot, calls = _lab(agent, monkeypatch, tmp_path, 32)
+    bot.fit_memory([_session(mode="code", model=None, memory_gb=32)], RUNNING)
+    assert not [c for c in calls if c[0] == "update"]
+    assert bot.memory[7]["memory_limit_mb"] == 32 * 1024
+
+
+def test_a_lab_beside_a_model_or_stopped_is_not_looked_at(agent, monkeypatch, tmp_path):
+    bot, calls = _lab(agent, monkeypatch, tmp_path, 64)
+    bot.fit_memory([_session()], RUNNING)
+    bot.fit_memory([_session(mode="code", model=None)], {"spark-s7-lab": (7, False)})
+    assert calls == [] and bot.memory == {}
+
+
+def test_a_change_docker_refuses_is_told_and_the_old_limit_reported(
+    agent, monkeypatch, tmp_path
+):
+    bot, _calls = _lab(agent, monkeypatch, tmp_path, 64, update=(1, "no such cgroup"))
+    bot.fit_memory([_session(mode="code", model=None, memory_gb=16)], RUNNING)
+    assert bot.memory[7]["memory_limit_mb"] == 64 * 1024
+    assert [p["kind"] for p in bot.problems] == ["agent"]
+    assert "no such cgroup" in bot.problems[0]["summary"]
+
+
+def test_what_a_lab_uses_goes_with_its_report(agent, monkeypatch, tmp_path):
+    bot, _calls = _lab(agent, monkeypatch, tmp_path, 32)
+    monkeypatch.setattr(bot, "http_ok", lambda *a, **k: True)
+    session = _session(mode="code", model=None, memory_gb=32)
+    bot.fit_memory([session], RUNNING)
+    report = bot.report(session, RUNNING)
+    assert report["console"] == "ready"
+    assert report["memory_used_mb"] == 3 * 1024 and report["gpu_memory_mb"] == 2048
