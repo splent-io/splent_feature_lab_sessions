@@ -1657,6 +1657,12 @@ class Agent:
                 if gib > 0:
                     sizes[model] = round(gib, 1)
             payload["sizes"] = sizes
+            payload["images"] = {
+                "lab": self.lab_image,
+                "vllm": self.vllm_image,
+                "vllm_next": self.vllm_next_image,
+                "llama": self.llama_image,
+            }
             self.next_cache = time.monotonic() + 60
         body = json.dumps(payload).encode()
         req = urllib.request.Request(

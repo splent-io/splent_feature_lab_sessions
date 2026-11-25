@@ -944,6 +944,9 @@ def test_problems_go_with_the_report_and_are_forgotten_once_heard(
         "Qwen/Qwen3-8B": 15.3,
         "acme/here": 15.3,
     }
+    # And the images the sessions run, for the machine's technical sheet.
+    assert sent[0]["images"]["lab"] == bot.lab_image
+    assert set(sent[0]["images"]) == {"lab", "vllm", "vllm_next", "llama"}
     assert len(bot.problems) == agent.MAX_PROBLEMS - agent.PROBLEMS_PER_REPORT
 
     def down(req, timeout):
