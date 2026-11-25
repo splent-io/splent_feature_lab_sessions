@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "splent_feature_lab_sessions"
-version = "0.1.38"
+version = "0.1.39"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "LGPL-3.0-or-later"
@@ -56,7 +56,7 @@ docker     = []
 
 [tool.splent.contract.requires]
 features = ["auth", "reservations"]
-features_optional = ["lab_storage"]
+features_optional = ["lab_storage", "node_monitor"]
 env_vars = ["LAB_SESSIONS_MACHINE_GB", "LAB_SESSIONS_NODE_ADDRESSES", "LAB_SESSIONS_SEARCH_URL", "MODEL"]
 signals  = []
 
