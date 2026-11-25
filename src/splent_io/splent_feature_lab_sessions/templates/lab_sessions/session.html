@@ -60,7 +60,7 @@
     {% endif %}
     <div class="ls-row">
       <div class="ls-what"><b>JupyterLab</b>
-        {% if reservation.mode != 'model' %}<small data-ls-used{% if state.used_gb is none %} hidden{% endif %}>{{ _('Using %(used)s GB of %(gb)s GB', used=state.used_gb, gb=reservation.memory_gb) }}</small>{% endif %}</div>
+        {% if reservation.mode != 'model' %}<small data-ls-used{% if state.used_gb is none %} hidden{% endif %}>{{ _('Using %(used)s GB of %(gb)s GB', used=decimal(state.used_gb or 0), gb=reservation.memory_gb) }}</small>{% endif %}</div>
       {{ badge('console', state.console) }}
     </div>
     {% if shared %}
@@ -223,7 +223,9 @@ document.querySelectorAll('[data-ls-sort]').forEach(function (table) {
     var el = root.querySelector('[data-ls-used]');
     if (!el) return;
     el.hidden = s.used_gb == null;
-    if (s.used_gb != null) el.textContent = {{ _('Using %(used)s GB of %(gb)s GB', used='U', gb=reservation.memory_gb)|tojson }}.replace('U', s.used_gb);
+    if (s.used_gb == null) return;
+    var gb = Number(s.used_gb).toLocaleString(document.documentElement.lang || undefined, {maximumFractionDigits: 1});
+    el.textContent = {{ _('Using %(used)s GB of %(gb)s GB', used='{used}', gb=reservation.memory_gb)|tojson }}.replace('{used}', gb);
   }
   function paint(part, value, progress) {
     if (!value) return;

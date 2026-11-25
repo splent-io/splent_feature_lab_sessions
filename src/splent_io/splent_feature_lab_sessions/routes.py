@@ -15,7 +15,7 @@ from flask import (
     request,
     url_for,
 )
-from flask_babel import gettext as _
+from flask_babel import format_decimal, gettext as _
 from flask_login import current_user, login_required
 from splent_framework.db import db
 from splent_framework.decorators.decorators import role_required
@@ -57,6 +57,7 @@ def _helpers():
         "nodes_label": nodes_label,
         "action_form": ActionForm(),
         "is_embedding": is_embedding,
+        "decimal": format_decimal,
     }
 
 

@@ -1277,7 +1277,12 @@ def test_a_notebook_shows_what_it_uses(test_client, spanish):
     _uses(test_client, rid, 10240, gpu=2048)
     assert test_client.get(f"/sessions/{rid}/state").get_json()["used_gb"] == 12.0
     page = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-    assert "Usa 12.0 GB de 40 GB" in page and "data-ls-used hidden" not in page
+    assert "Usa 12 GB de 40 GB" in page and "data-ls-used hidden" not in page
+
+    # In the reader's language, and the page's script fills in the same text.
+    _uses(test_client, rid, 10035)
+    page = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "Usa 9,8 GB de 40 GB" in page and "Usa {used} GB de 40 GB" in page
 
 
 def test_what_a_notebook_uses_is_checked(test_client):
