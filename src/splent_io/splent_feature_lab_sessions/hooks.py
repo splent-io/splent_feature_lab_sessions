@@ -1,6 +1,7 @@
 """The way into a session from anywhere in the portal: a chip in the header
 while the person has one on, and the «Open session» button the bookings
-table draws through ``row_entry``."""
+table draws through ``row_entry``. And the images a machine runs sessions
+with, for its technical sheet (``node_monitor.machine.specs``)."""
 
 from flask import render_template, url_for
 from flask_babel import gettext as _
@@ -39,3 +40,25 @@ def row_entry(reservation):
         "url": url_for("lab_sessions.session", reservation_id=reservation.id),
         "label": _("Open session"),
     }
+
+
+def _image_label(kind) -> str:
+    """How the technical sheet names each image an agent reports."""
+    return {
+        "lab": "JupyterLab",
+        "vllm": "vLLM",
+        "vllm_next": _("vLLM for newer models"),
+        "llama": "llama.cpp",
+    }.get(kind, kind)
+
+
+def machine_images(node):
+    """``<dt>``/``<dd>`` rows with the images ``node`` runs sessions with."""
+    if not _signed_in():
+        return ""
+    from splent_io.splent_feature_lab_sessions.services import images_of
+
+    rows = [(_image_label(i.kind), i.image) for i in images_of(node)]
+    if not rows:
+        return ""
+    return render_template("lab_sessions/_machine_images.html", rows=rows)

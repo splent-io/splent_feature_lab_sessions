@@ -176,6 +176,7 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
         "progress": 99,
         "eta": 95,
         "seen": True,
+        "used_gb": None,
     }
 
     _ready(test_client, rid)
@@ -1243,3 +1244,160 @@ def test_the_usage_page_is_for_administrators(test_client):
     assert "usage-ana@us.es" in html and "Qwen/Qwen3-8B" in html
     assert 'href="/sessions/admin/usage"' in html
     logout(test_client)
+
+
+# -- what a notebook uses, and the images of each machine --------------------
+
+
+def _uses(client, rid, used, gpu=0, limit=40960, node=1):
+    return _agent(
+        client,
+        node,
+        [
+            {
+                "id": rid,
+                "model": None,
+                "console": "ready",
+                "memory_used_mb": used,
+                "gpu_memory_mb": gpu,
+                "memory_limit_mb": limit,
+            }
+        ],
+    )
+
+
+def test_a_notebook_shows_what_it_uses(test_client, spanish):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code", gb=40)
+    login(test_client, "ana@us.es", "test1234")
+    page = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "data-ls-used hidden" in page
+    assert "Cambiar tiempo o memoria" in page
+
+    _uses(test_client, rid, 10240, gpu=2048)
+    assert test_client.get(f"/sessions/{rid}/state").get_json()["used_gb"] == 12.0
+    page = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "Usa 12.0 GB de 40 GB" in page and "data-ls-used hidden" not in page
+
+
+def test_what_a_notebook_uses_is_checked(test_client):
+    from splent_io.splent_feature_lab_sessions.models import LabSession
+
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    _uses(test_client, rid, -5, gpu="x", limit=10**12)
+    with test_client.application.app_context():
+        row = db.session.get(LabSession, rid)
+        assert (row.memory_used_mb, row.gpu_memory_mb, row.memory_limit_mb) == (
+            0,
+            None,
+            10**7,
+        )
+    # A report without it forgets it: the lab is not running.
+    _ready(test_client, rid, model=None)
+    with test_client.application.app_context():
+        assert db.session.get(LabSession, rid).memory_used_mb is None
+
+
+def test_a_model_shows_no_use(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    login(test_client, "ana@us.es", "test1234")
+    _uses(test_client, rid, 10240)
+    assert test_client.get(f"/sessions/{rid}/state").get_json()["used_gb"] is None
+    page = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "<small data-ls-used" not in page
+
+
+def test_a_notebook_gets_less_memory_only_down_to_what_it_uses(test_client):
+    from splent_io.splent_feature_lab_sessions.models import LabSession
+    from splent_io.splent_feature_lab_sessions.services import memory_floor
+
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code", gb=40)
+    with test_client.application.app_context():
+        r = db.session.get(Reservation, rid)
+        assert memory_floor(r) == (None, None)  # nothing said yet
+    _uses(test_client, rid, 10240, gpu=2048)
+    with test_client.application.app_context():
+        r = db.session.get(Reservation, rid)
+        assert memory_floor(r) == (16, None)  # 12 GB, a tenth more and 2
+        row = db.session.get(LabSession, rid)
+        row.updated_at -= timedelta(minutes=2)
+        db.session.commit()
+        assert memory_floor(r) == (None, None)  # said too long ago
+
+
+def test_reservations_asks_the_floor_before_a_notebook_gets_less(test_client):
+    from splent_io.splent_feature_reservations import registry
+
+    if not hasattr(registry, "register_memory_floor"):
+        pytest.skip("this reservations cannot change a notebook's memory")
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code", gb=40)
+    _uses(test_client, rid, 10240, gpu=2048)
+    with test_client.application.app_context():
+        assert registry.memory_floor(db.session.get(Reservation, rid)) == (16, None)
+
+
+def _images(client, node, images):
+    return client.post(
+        f"/sessions/api/node/{node}",
+        json={"sessions": [], "images": images},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+
+
+def test_the_agents_say_which_images_they_run(test_client):
+    from splent_io.splent_feature_lab_sessions.services import images_of
+
+    def kinds(node):
+        with test_client.application.app_context():
+            return {i.kind: i.image for i in images_of(node)}
+
+    sent = {
+        "lab": "nvcr.io/nvidia/pytorch:25.09-py3",
+        "vllm": "vllm/vllm-openai:v0.11.0\x07",
+        "llama": "",
+        "Bad Kind": "x",
+    }
+    assert _images(test_client, 1, sent).status_code == 200
+    assert kinds(1) == {
+        "lab": "nvcr.io/nvidia/pytorch:25.09-py3",
+        "vllm": "vllm/vllm-openai:v0.11.0",
+    }
+    assert kinds(2) == {}
+    # What a machine says replaces what it said; without the list, it stays.
+    _images(test_client, 1, {"lab": "nvcr.io/nvidia/pytorch:25.10-py3"})
+    _agent(test_client, 1, [])
+    assert kinds(1) == {"lab": "nvcr.io/nvidia/pytorch:25.10-py3"}
+    _images(test_client, 1, ["not", "a", "dict"])
+    assert kinds(1) == {"lab": "nvcr.io/nvidia/pytorch:25.10-py3"}
+
+
+def test_the_technical_sheet_shows_the_images(test_client):
+    from flask import render_template_string
+    from flask_login import login_user
+    from splent_framework.hooks.template_hooks import get_template_hooks
+
+    from splent_io.splent_feature_lab_sessions.hooks import machine_images
+
+    assert machine_images in get_template_hooks("node_monitor.machine.specs")
+    _images(
+        test_client,
+        1,
+        {"lab": "nvcr.io/nvidia/pytorch:25.09-py3", "vllm_next": "vllm/vllm:nightly"},
+    )
+    ana = _user(test_client, "ana@us.es")
+    page = (
+        "{% for h in get_template_hooks('node_monitor.machine.specs') %}"
+        "{{ h(n) }}{% endfor %}"
+    )
+    with test_client.application.test_request_context():
+        assert render_template_string(page, n=1).strip() == ""  # signed out
+        login_user(db.session.get(User, ana))
+        html = render_template_string(page, n=1)
+        assert "<dt>JupyterLab</dt>" in html
+        assert "<code>nvcr.io/nvidia/pytorch:25.09-py3</code>" in html
+        assert "vLLM para modelos recientes" in html
+        assert render_template_string(page, n=2).strip() == ""

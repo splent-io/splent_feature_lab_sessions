@@ -16,6 +16,7 @@ there is nothing to store and nothing to leak from the database.
 
 import hashlib
 import hmac
+import math
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -32,6 +33,7 @@ from splent_io.splent_feature_lab_sessions.models import (
     CachedModel,
     LabIncident,
     LabSession,
+    NodeImage,
     SavedSession,
     SessionResume,
     StartTime,
@@ -315,6 +317,78 @@ def _bounded(value, low: int, high: int):
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+#: How long what an agent said about a session holds.
+FRESH_SECONDS = 60
+
+
+def _fresh(row) -> bool:
+    return (
+        row is not None and (utcnow() - row.updated_at).total_seconds() < FRESH_SECONDS
+    )
+
+
+#: The room a notebook keeps over what it uses when it is given less memory:
+#: a tenth more, and two GB.
+FLOOR_HEADROOM = 1.1
+FLOOR_SPARE_GB = 2
+
+
+def _used_mb(row):
+    """MiB a notebook uses in RAM and on the GPU; None if not known."""
+    if row is None or row.memory_used_mb is None:
+        return None
+    return row.memory_used_mb + (row.gpu_memory_mb or 0)
+
+
+def memory_floor(reservation):
+    """The least memory a running notebook can be given now (reservations
+    asks it before a booking that is on gets less): what it uses, in RAM and
+    on the GPU, with some room. (None, None) while its machine has not said
+    lately what it uses, so it does not get less blindly."""
+    row = db.session.get(LabSession, reservation.id)
+    used = _used_mb(row) if _fresh(row) else None
+    if used is None:
+        return None, None
+    return math.ceil(used / 1024 * FLOOR_HEADROOM) + FLOOR_SPARE_GB, None
+
+
+#: The images an agent may report, and the most characters of each.
+IMAGE_KIND = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
+IMAGE_KINDS_MAX = 10
+
+
+def record_images(node: int, images) -> None:
+    """Keep the images the agent of ``node`` runs, as it lists them now."""
+    if not isinstance(images, dict):
+        return
+    kept = {}
+    for kind, image in list(images.items())[:IMAGE_KINDS_MAX]:
+        text = "".join(ch for ch in str(image or "") if ch.isprintable()).strip()
+        if isinstance(kind, str) and IMAGE_KIND.match(kind) and text:
+            kept[kind] = text[:300]
+    now = utcnow()
+    for row in NodeImage.query.filter_by(node=node).all():
+        if row.kind not in kept:
+            db.session.delete(row)
+    for kind, image in kept.items():
+        row = db.session.get(NodeImage, (node, kind))
+        if row is None:
+            db.session.add(NodeImage(node=node, kind=kind, image=image, seen_at=now))
+        else:
+            row.image, row.seen_at = image, now
+    db.session.commit()
+
+
+def images_of(node: int) -> list[NodeImage]:
+    """The images ``node`` runs sessions with, as its agent last said."""
+    return (
+        _quiet(
+            lambda: NodeImage.query.filter_by(node=node).order_by(NodeImage.kind).all()
+        )
+        or []
+    )
 
 
 def is_embedding(model: str | None) -> bool:
@@ -612,6 +686,8 @@ class LabSessionService(BaseService):
             row.detail = detail[:300]
             row.progress = _bounded(report.get("progress"), 0, 99)
             row.eta = _bounded(report.get("eta"), 0, 24 * 3600)
+            for name in ("memory_used_mb", "gpu_memory_mb", "memory_limit_mb"):
+                setattr(row, name, _bounded(report.get(name), 0, 10**7))
             row.updated_at = utcnow()
             kept += 1
         db.session.commit()
@@ -623,7 +699,8 @@ class LabSessionService(BaseService):
 
         row = db.session.get(LabSession, reservation.id)
         model = reservation.mode == MODE_MODEL
-        fresh = row is not None and (utcnow() - row.updated_at).total_seconds() < 60
+        fresh = _fresh(row)
+        used = _used_mb(row) if fresh and not model else None
         return {
             "model": (row.model_state or STARTING)
             if (model and fresh)
@@ -633,6 +710,7 @@ class LabSessionService(BaseService):
             "progress": row.progress if fresh else None,
             "eta": row.eta if fresh else None,
             "seen": fresh,
+            "used_gb": None if used is None else round(used / 1024, 1),
         }
 
     # -- the gateway -------------------------------------------------------

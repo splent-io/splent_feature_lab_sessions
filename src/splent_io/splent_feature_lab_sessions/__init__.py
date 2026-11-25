@@ -42,9 +42,16 @@ def init_feature(app):
         from splent_io.splent_feature_lab_sessions.services import start_estimates
 
         registry.register_start_estimator(start_estimates)
-    from splent_io.splent_feature_lab_sessions.hooks import navbar_chip
+    if hasattr(registry, "register_memory_floor"):
+        # A notebook that is on gets less memory only down to what it uses.
+        from splent_io.splent_feature_lab_sessions.services import memory_floor
+
+        registry.register_memory_floor(memory_floor)
+    from splent_io.splent_feature_lab_sessions.hooks import machine_images, navbar_chip
 
     register_template_hook("layout.navbar.items", navbar_chip, order=90)
+    # The images each machine runs sessions with, in its technical sheet.
+    register_template_hook("node_monitor.machine.specs", machine_images, order=50)
     # In «My space», right after «My bookings»: the way in to the booking
     # that is on now. reservations registers the same section.
     register_menu_section("mine", _l("My space"), 150)

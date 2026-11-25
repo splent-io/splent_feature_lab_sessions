@@ -30,6 +30,7 @@ from splent_io.splent_feature_lab_sessions.services import (
     is_embedding,
     models_on,
     record_cache,
+    record_images,
     record_start_times,
     record_incidents,
     review_incidents,
@@ -347,6 +348,8 @@ def agent(node):
             current_app.logger.exception("could not tell the owners on %s", node)
         if isinstance(payload, dict) and "cached" in payload:
             record_cache(node, payload.get("cached"), payload.get("sizes"))
+        if isinstance(payload, dict) and "images" in payload:
+            record_images(node, payload.get("images"))
         if isinstance(payload, dict) and "start_times" in payload:
             record_start_times(
                 node,

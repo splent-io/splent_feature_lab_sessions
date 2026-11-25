@@ -41,6 +41,11 @@ class LabSession(db.Model):
     ending_told_for = db.Column(db.DateTime, nullable=True)
     #: The first time its owner went in (console, API or chat).
     used_at = db.Column(db.DateTime, nullable=True)
+    #: What a running notebook uses, in RAM and on the GPU, and the memory
+    #: its container has, in MiB; None while the agent has not said it.
+    memory_used_mb = db.Column(db.Integer, nullable=True)
+    gpu_memory_mb = db.Column(db.Integer, nullable=True)
+    memory_limit_mb = db.Column(db.Integer, nullable=True)
 
     reservation = db.relationship("Reservation")
 
@@ -80,6 +85,21 @@ class StartTime(db.Model):
 
     def __repr__(self):
         return f"StartTime<{self.node} {self.name} {'first ' if self.first else ''}{self.seconds}>"
+
+
+class NodeImage(db.Model):
+    """An image a machine runs sessions with (``kind``: lab, vllm,
+    vllm_next, llama), as its agent last said: for the technical sheet."""
+
+    __tablename__ = "lab_node_image"
+
+    node = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(20), primary_key=True)
+    image = db.Column(db.String(300), nullable=False)
+    seen_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def __repr__(self):
+        return f"NodeImage<{self.node} {self.kind} {self.image}>"
 
 
 class SavedSession(db.Model):

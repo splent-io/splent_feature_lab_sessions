@@ -59,7 +59,8 @@
     </div>
     {% endif %}
     <div class="ls-row">
-      <div class="ls-what"><b>JupyterLab</b></div>
+      <div class="ls-what"><b>JupyterLab</b>
+        {% if reservation.mode != 'model' %}<small data-ls-used{% if state.used_gb is none %} hidden{% endif %}>{{ _('Using %(used)s GB of %(gb)s GB', used=state.used_gb, gb=reservation.memory_gb) }}</small>{% endif %}</div>
       {{ badge('console', state.console) }}
     </div>
     {% if shared %}
@@ -82,7 +83,7 @@
       {% endif %}
       {% set r = reservation %}{% set back = url_for('lab_sessions.mine') %}{% set small = false %}
       <span class="ms-auto d-inline-flex flex-wrap gap-2">
-        {% if change_url %}<a class="btn btn-outline-secondary" href="{{ change_url }}">{{ _('More or less time') }}</a>{% endif %}
+        {% if change_url %}<a class="btn btn-outline-secondary" href="{{ change_url }}">{% if reservation.mode == 'model' %}{{ _('More or less time') }}{% else %}{{ _('Change time or memory') }}{% endif %}</a>{% endif %}
         {% include 'lab_sessions/_end_form.html' %}
       </span>
     </div>
@@ -218,6 +219,12 @@ document.querySelectorAll('[data-ls-sort]').forEach(function (table) {
     el.firstElementChild.style.width = s.progress + '%';
     el.setAttribute('aria-valuenow', s.progress);
   }
+  function used(s) {
+    var el = root.querySelector('[data-ls-used]');
+    if (!el) return;
+    el.hidden = s.used_gb == null;
+    if (s.used_gb != null) el.textContent = {{ _('Using %(used)s GB of %(gb)s GB', used='U', gb=reservation.memory_gb)|tojson }}.replace('U', s.used_gb);
+  }
   function paint(part, value, progress) {
     if (!value) return;
     var badge = root.querySelector('[data-ls-part="' + part + '"]');
@@ -235,7 +242,7 @@ document.querySelectorAll('[data-ls-sort]').forEach(function (table) {
         if (!s) return;
         if (s.over) { window.location.reload(); return; }
         paint('model', s.model, s.progress); paint('console', s.console);
-        bar(s);
+        bar(s); used(s);
         var detail = root.querySelector('[data-ls-detail]');
         if (detail) {
           detail.textContent = words(s);
