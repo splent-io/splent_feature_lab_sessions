@@ -2,6 +2,8 @@
 
 import json
 import importlib.util
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -244,6 +246,57 @@ def test_the_home_is_kept_without_caches_links_or_big_files(agent, tmp_path):
     assert not (dst / "work" / ".ipynb_checkpoints").exists()
     assert not (dst / "storage").exists() and not (dst / "models-readonly").exists()
     assert skipped == ["work/big.bin"] and copied == 2
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+def test_the_home_is_kept_the_same_many_files_at_a_time(agent, tmp_path, threads):
+    home, dst = tmp_path / "home", tmp_path / "kept"
+    for d in range(5):
+        (home / f"d{d}").mkdir(parents=True)
+        for f in range(20):
+            (home / f"d{d}" / f"f{f}").write_bytes(b"x" * 10)
+    (home / "d0" / "big.bin").write_bytes(b"x" * 300)
+    copied, skipped = agent.copy_home(str(home), str(dst), 10_000, 200, threads)
+    assert copied == 1000 and skipped == ["d0/big.bin"]
+    assert sorted(p.name for p in (dst / "d4").iterdir()) == sorted(
+        f"f{f}" for f in range(20)
+    )
+
+
+def test_a_copy_that_stopped_goes_on_from_where_it_was(agent, tmp_path, monkeypatch):
+    home, dst = tmp_path / "home", tmp_path / "kept"
+    home.mkdir()
+    for name in ("a", "b", "c"):
+        (home / name).write_bytes(name.encode() * 100)
+    agent.copy_home(str(home), str(dst), 10_000, 1000)
+    # The last try was cut while writing c: a shorter file, and a newer one.
+    (dst / "c").write_bytes(b"c" * 40)
+    copies = []
+    real = agent.shutil.copy2
+    monkeypatch.setattr(
+        agent.shutil, "copy2", lambda s, d: (copies.append(os.path.basename(s)), real(s, d))
+    )
+    copied, skipped = agent.copy_home(str(home), str(dst), 10_000, 1000, 2)
+    assert copies == ["c"] and copied == 300 and skipped == []
+    assert (dst / "c").read_bytes() == b"c" * 100
+
+
+def test_a_file_that_cannot_be_written_is_listed_not_counted(agent, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("a", "b"):
+        (home / name).write_bytes(b"x" * 100)
+    real = agent.shutil.copy2
+
+    def quota(s, d):
+        if s.endswith("b"):
+            raise OSError(122, "Disk quota exceeded")
+        return real(s, d)
+
+    monkeypatch.setattr(agent.shutil, "copy2", quota)
+    copied, skipped = agent.copy_home(str(home), str(tmp_path / "kept"), 10_000, 1000, 3)
+    assert copied == 100 and skipped == ["b"]
+    assert not (tmp_path / "kept" / "b").exists()
 
 
 def test_what_goes_past_the_cap_is_listed(agent, tmp_path):
@@ -864,28 +917,121 @@ def test_a_container_docker_cannot_start_is_told(agent, monkeypatch, tmp_path):
     assert "no space left" in bot.problems[0]["summary"]
 
 
-def test_a_home_that_could_not_be_kept_is_told(agent, monkeypatch, tmp_path):
-    bot = _bot(agent, monkeypatch, tmp_path)
-    folder = tmp_path / "9"
+def _ended(tmp_path, sid=9, storage=True):
+    """The folder of a session that is over, with a file in its home."""
+    folder = tmp_path / str(sid)
     (folder / "home").mkdir(parents=True)
+    (folder / "home" / "notes.ipynb").write_text("{}")
     (folder / "owner.json").write_text(json.dumps({"uid": 2001, "user": "ana"}))
-    (tmp_path / "warehouse" / "ana").mkdir(parents=True)
+    if storage:
+        (tmp_path / "warehouse" / "ana").mkdir(parents=True)
+    return folder
+
+
+def test_a_home_that_could_not_be_kept_stays_and_is_tried_again(
+    agent, monkeypatch, tmp_path
+):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    folder = _ended(tmp_path)
     monkeypatch.setattr(
         bot,
         "as_owner",
-        lambda *a, **k: (False, "rsync: write failed\nDisk quota exceeded\n"),
+        lambda *a, **k: (False, "Traceback (most recent call last):\nOSError: [Errno 5] Input/output error\n"),
     )
     bot.saving.add(9)
     bot.save_then_delete(9, str(folder))
-    assert bot.problems == [
-        {
-            "kind": "save",
-            "summary": "Disk quota exceeded",
-            "detail": "rsync: write failed\nDisk quota exceeded",
-            "id": 9,
-        }
-    ]
-    assert not folder.exists() and not bot.saved
+    # Its files are still there, and nothing was said to be kept.
+    assert (folder / "home" / "notes.ipynb").exists() and not bot.saved
+    assert 9 not in bot.saving
+    p = bot.problems[0]
+    assert p["kind"] == "save" and p["id"] == 9
+    assert "Input/output error" in p["summary"] and "stay on the machine" in p["summary"]
+    assert "try 2 of 3 in 30 min" in p["summary"]
+    # tidy leaves it alone until the next try is due.
+    started = []
+    monkeypatch.setattr(bot, "save_then_delete", lambda *a: started.append(a))
+    bot.tidy(set())
+    assert started == []
+    later = agent.save_after(str(folder))
+    monkeypatch.setattr(agent.time, "time", lambda: later + 1)
+    bot.tidy(set())
+    for _ in range(50):
+        if started:
+            break
+        time.sleep(0.01)
+    assert started == [(9, str(folder))]
+
+
+def test_a_home_is_set_aside_after_the_last_try(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    folder = _ended(tmp_path)
+    monkeypatch.setattr(
+        bot, "as_owner", lambda *a, **k: (False, "it did not finish in 6 h")
+    )
+    for _ in range(agent.SAVE_TRIES):
+        bot.last_told.clear()
+        bot.save_then_delete(9, str(folder))
+    aside = tmp_path / "9.unsaved"
+    assert not folder.exists() and (aside / "home" / "notes.ipynb").exists()
+    assert len(bot.problems) == agent.SAVE_TRIES
+    last = bot.problems[-1]["summary"]
+    assert "after 3 tries (it did not finish in 6 h)" in last
+    assert str(aside) in last
+    # A folder set aside is not a session tidy keeps any more.
+    started = []
+    monkeypatch.setattr(bot, "save_then_delete", lambda *a: started.append(a))
+    bot.tidy(set())
+    assert started == []
+
+
+def test_a_home_is_kept_once_a_later_try_works(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    folder = _ended(tmp_path)
+    answers = iter([(False, "it did not finish in 6 h"), (True, "")])
+    calls = []
+
+    def as_owner(*args, **kwargs):
+        calls.append((args, kwargs))
+        return next(answers)
+
+    monkeypatch.setattr(bot, "as_owner", as_owner)
+    bot.save_then_delete(9, str(folder))
+    assert folder.exists()
+    bot.save_then_delete(9, str(folder))
+    assert not folder.exists()
+    assert bot.saved == [{"id": 9, "folder": "past-sessions/session-9"}]
+    args, kwargs = calls[-1]
+    assert args[1] == "save" and args[-1] == bot.save_threads
+    assert kwargs["timeout"] == bot.save_hours * 3600
+
+
+def test_nothing_is_deleted_while_the_storage_cannot_be_reached(
+    agent, monkeypatch, tmp_path
+):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    folder = _ended(tmp_path, storage=False)
+    bot.save_then_delete(9, str(folder))
+    assert (folder / "home" / "notes.ipynb").exists()
+    assert "cannot be reached" in bot.problems[0]["summary"]
+
+
+def test_a_session_without_storage_is_only_deleted(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    folder = _ended(tmp_path, storage=False)
+    (tmp_path / "warehouse").mkdir()
+    bot.save_then_delete(9, str(folder))
+    assert not folder.exists() and not bot.problems and not bot.saved
+
+
+def test_a_save_that_runs_out_of_time_says_so_plainly(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+
+    def slow(*a, **k):
+        raise agent.subprocess.TimeoutExpired(a[0], k.get("timeout"))
+
+    monkeypatch.setattr(agent.subprocess, "run", slow)
+    ok, said = bot.as_owner(2001, "save", "/h", "/d", timeout=6 * 3600)
+    assert not ok and said == "it did not finish in 6 h"
 
 
 def test_a_model_that_cannot_be_rewritten_is_told(agent, monkeypatch, tmp_path):

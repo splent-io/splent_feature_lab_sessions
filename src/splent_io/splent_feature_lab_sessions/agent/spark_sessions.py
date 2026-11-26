@@ -18,7 +18,9 @@ containers, labelled ``spark.session=<id>``:
   stays), ~/models-readonly the shared cache; the rest of the home lives
   in /var/lib/spark-sessions/<id>. When the session is over that home is
   copied, as the owner, to ~/storage/past-sessions/session-<id> and then
-  deleted; a session that continues an earlier one starts with its copy.
+  deleted (never before it was copied: a copy that fails is tried again,
+  from where it stopped); a session that continues an earlier one starts
+  with its copy.
   Its memory is the booking's for code (16 GB beside a model) and follows
   the booking when the portal changes it while the lab runs; what the lab
   uses, in RAM and on the GPU, goes with its report.
@@ -38,7 +40,11 @@ SPARK_SESSIONS_LLAMA_IMAGE, SPARK_SESSIONS_LAB_IMAGE), SPARK_SESSIONS_TZ, defaul
 Europe/Madrid: the clock the containers show), SPARK_SESSIONS_SHARED_ROOTS
 (the folders under which a group's data may be, comma separated: what the
 portal asks to share is mounted read only in ~/groups only if it is an
-existing folder under one of them; empty, nothing is). Secrets reach the
+existing folder under one of them; empty, nothing is),
+SPARK_SESSIONS_SAVE_GB and SPARK_SESSIONS_SAVE_FILE_GB (how much of a home
+is kept, default 10 and 2), SPARK_SESSIONS_SAVE_HOURS (how long one try to
+keep it may take, default 6) and SPARK_SESSIONS_SAVE_THREADS (files copied
+at a time, default 8). Secrets reach the
 containers through 0600 env files, never through the command line.
 """
 
@@ -56,9 +62,11 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from stat import S_ISREG
 
-VERSION = "1.15.0"
+VERSION = "1.15.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -82,6 +90,14 @@ COMPILE_CACHES = (
 NOT_SAVED = {".cache", "__pycache__", ".ipynb_checkpoints", ".triton", ".nv"}
 #: The top of the home: the links the session makes again.
 NOT_SAVED_TOP = {"storage", "models-readonly", "models", "groups"}
+#: A home that could not be kept is never deleted: its files stay on the
+#: machine and it is tried again (from where the last try stopped) after
+#: SAVE_RETRY seconds times the tries so far; after SAVE_TRIES tries its
+#: folder is set aside as <id>.unsaved for the admin. The tries so far, and
+#: when the next one may start, are kept in SAVE_STATE in the folder.
+SAVE_TRIES = 3
+SAVE_RETRY = 30 * 60
+SAVE_STATE = "save.json"
 #: The name a shared folder takes in ~/groups.
 SHARED_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 #: At most this many shared folders in a session.
@@ -1314,54 +1330,102 @@ def past_folder(user, sid):
     return os.path.join(STORAGE, user, PAST, f"session-{int(sid)}")
 
 
-def copy_home(src, dst, max_bytes, max_file):
+def already_kept(path, target):
+    """Whether ``target`` is already a whole copy of the file ``path``, left
+    by an earlier try that did not finish: a file of the same size and time
+    (the time is set once the content is all there)."""
+    try:
+        a, b = os.stat(path), os.lstat(target)
+    except OSError:
+        return False
+    return (
+        S_ISREG(b.st_mode)
+        and a.st_size == b.st_size
+        and abs(a.st_mtime - b.st_mtime) < 1
+    )
+
+
+def copy_home(src, dst, max_bytes, max_file, threads=1):
     """Copy the home ``src`` to ``dst`` (run as the owner). Skips caches and
     the session's own links, files over ``max_file`` and whatever would go
     past ``max_bytes``; a file that cannot be written (the quota) is skipped
-    too. Returns (bytes copied, [relative paths skipped])."""
-    copied, skipped = 0, []
-    os.makedirs(dst, exist_ok=True)
-    for here, dirs, files in os.walk(src):
-        rel_dir = os.path.relpath(here, src)
-        top = rel_dir == "."
-        keep = []
-        for d in sorted(dirs):
-            path = os.path.join(here, d)
-            if d in NOT_SAVED or (top and d in NOT_SAVED_TOP):
-                continue
-            if os.path.islink(path):
-                files.append(d)
-                continue
-            keep.append(d)
-            os.makedirs(os.path.join(dst, rel_dir, d), exist_ok=True)
-        dirs[:] = keep
-        for f in sorted(files):
-            if top and f in NOT_SAVED_TOP:
-                continue
-            path = os.path.join(here, f)
-            rel = os.path.normpath(os.path.join(rel_dir, f))
-            target = os.path.join(dst, rel)
-            try:
-                if os.path.islink(path):
-                    if os.path.lexists(target):
-                        os.remove(target)
-                    os.symlink(os.readlink(path), target)
-                    continue
-                if not os.path.isfile(path):
-                    continue
-                size = os.path.getsize(path)
-                if size > max_file or copied + size > max_bytes:
-                    skipped.append(rel)
-                    continue
+    too. Files are copied ``threads`` at a time (over the network storage a
+    small file is mostly waiting), and one already there whole from an
+    earlier try is not copied again. Returns (bytes copied, [relative paths
+    skipped])."""
+    copied, failed, skipped = 0, 0, []
+    lock = threading.Lock()
+    workers = max(int(threads), 1)
+    slots = threading.BoundedSemaphore(workers * 4)
+
+    def one(path, target, rel, size):
+        nonlocal failed
+        try:
+            if not already_kept(path, target):
                 shutil.copy2(path, target)
-                copied += size
-            except OSError:
+        except Exception:
+            with lock:
                 skipped.append(rel)
+                failed += size
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+        finally:
+            slots.release()
+
+    os.makedirs(dst, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for here, dirs, files in os.walk(src):
+            rel_dir = os.path.relpath(here, src)
+            top = rel_dir == "."
+            keep = []
+            for d in sorted(dirs):
+                path = os.path.join(here, d)
+                if d in NOT_SAVED or (top and d in NOT_SAVED_TOP):
+                    continue
+                if os.path.islink(path):
+                    files.append(d)
+                    continue
+                keep.append(d)
+                os.makedirs(os.path.join(dst, rel_dir, d), exist_ok=True)
+            dirs[:] = keep
+            for f in sorted(files):
+                if top and f in NOT_SAVED_TOP:
+                    continue
+                path = os.path.join(here, f)
+                rel = os.path.normpath(os.path.join(rel_dir, f))
+                target = os.path.join(dst, rel)
                 try:
-                    os.remove(target)
+                    if os.path.islink(path):
+                        if os.path.lexists(target):
+                            os.remove(target)
+                        os.symlink(os.readlink(path), target)
+                        continue
+                    if not os.path.isfile(path):
+                        continue
+                    size = os.path.getsize(path)
                 except OSError:
-                    pass
-    return copied, skipped
+                    with lock:
+                        skipped.append(rel)
+                    continue
+                if size > max_file or copied + size > max_bytes:
+                    with lock:
+                        skipped.append(rel)
+                    continue
+                copied += size
+                slots.acquire()
+                pool.submit(one, path, target, rel, size)
+    return copied - failed, sorted(skipped)
+
+
+def save_after(folder):
+    """When the next try to keep the home in ``folder`` may start (0: now)."""
+    try:
+        with open(os.path.join(folder, SAVE_STATE), encoding="utf-8") as fh:
+            return float(json.load(fh).get("after", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0.0
 
 
 def saved_note(session, skipped, max_file_gb, max_gb):
@@ -1545,6 +1609,10 @@ class Agent:
         self.next_cache = 0.0
         self.max_save = float(env.get("SPARK_SESSIONS_SAVE_GB", "10") or 10)
         self.max_file = float(env.get("SPARK_SESSIONS_SAVE_FILE_GB", "2") or 2)
+        #: How long one try to keep a home may take, and how many files it
+        #: copies at a time.
+        self.save_hours = float(env.get("SPARK_SESSIONS_SAVE_HOURS", "6") or 6)
+        self.save_threads = int(env.get("SPARK_SESSIONS_SAVE_THREADS", "8") or 8)
         #: Homes being copied to storage (session ids), and the copies done
         #: that the portal has not heard about yet.
         self.saving = set()
@@ -1926,6 +1994,10 @@ class Agent:
                 text=True,
                 timeout=timeout,
             )
+        except subprocess.TimeoutExpired:
+            said = f"it did not finish in {timeout / 3600:g} h"
+            log(f"spark-sessions: {args[0]} as {uid}: {said}")
+            return False, said
         except (OSError, subprocess.SubprocessError) as e:
             log(f"spark-sessions: {args[0]} as {uid} failed: {e}")
             return False, str(e)
@@ -1936,7 +2008,8 @@ class Agent:
     def save_then_delete(self, sid, folder):
         """Keep the home of a session that is over in its owner's storage,
         then delete its folder. Without an owner with storage it is only
-        deleted."""
+        deleted. A home that could not be kept is not deleted (see
+        SAVE_TRIES)."""
         try:
             try:
                 with open(os.path.join(folder, "owner.json"), encoding="utf-8") as fh:
@@ -1945,6 +2018,11 @@ class Agent:
                 owner = {}
             home = os.path.join(folder, "home")
             uid, user = owner.get("uid"), owner.get("user")
+            if uid and user and not os.path.isdir(STORAGE):
+                # The storage is not there (not mounted): whether the owner
+                # has a folder in it cannot be told, so nothing is deleted.
+                self.save_failed(sid, folder, f"{STORAGE} cannot be reached")
+                return
             if uid and user and os.path.isdir(os.path.join(STORAGE, user)):
                 dst = past_folder(user, sid)
                 ok, said = self.as_owner(
@@ -1955,25 +2033,54 @@ class Agent:
                     int(self.max_save * 2**30),
                     int(self.max_file * 2**30),
                     json.dumps(owner),
+                    self.save_threads,
+                    timeout=self.save_hours * 3600,
                 )
-                if ok:
-                    with self.lock:
-                        self.saved.append(
-                            {"id": sid, "folder": f"{PAST}/session-{sid}"}
-                        )
-                    log(f"spark-sessions: kept session {sid} in {dst}")
-                else:
-                    self.problem(
-                        "save",
-                        said.strip().splitlines()[-1] if said.strip() else dst,
-                        said,
-                        {"id": sid},
-                    )
+                if not ok:
+                    self.save_failed(sid, folder, said or dst)
+                    return
+                with self.lock:
+                    self.saved.append({"id": sid, "folder": f"{PAST}/session-{sid}"})
+                log(f"spark-sessions: kept session {sid} in {dst}")
             shutil.rmtree(folder, ignore_errors=True)
             log(f"spark-sessions: deleted the files of session {sid}")
         finally:
             with self.lock:
                 self.saving.discard(sid)
+
+    def save_failed(self, sid, folder, said):
+        """A home that could not be kept: it is tried again later, or, after
+        SAVE_TRIES tries, its folder is set aside as <id>.unsaved. Its files
+        stay on the machine either way, and the admin is told."""
+        state = os.path.join(folder, SAVE_STATE)
+        try:
+            with open(state, encoding="utf-8") as fh:
+                tries = int(json.load(fh).get("tries", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            tries = 0
+        tries += 1
+        lines = str(said).strip().splitlines()
+        why = (lines[-1] if lines else "it failed")[:120]
+        if tries < SAVE_TRIES:
+            wait = SAVE_RETRY * tries
+            keep(state, {"tries": tries, "after": time.time() + wait})
+            summary = (
+                f"The home could not be kept yet ({why}). Its files stay on "
+                f"the machine; try {tries + 1} of {SAVE_TRIES} in {wait // 60} min."
+            )
+        else:
+            aside = f"{folder}.unsaved"
+            try:
+                os.rename(folder, aside)
+            except OSError:
+                aside = folder
+                keep(state, {"tries": tries, "after": time.time() + 365 * 86400})
+            summary = (
+                f"The home could not be kept after {SAVE_TRIES} tries ({why}). "
+                f"Its files stay on the machine in {aside}."
+            )
+        log(f"spark-sessions: session {sid}: {summary}")
+        self.problem("save", summary, str(said), {"id": sid})
 
     def tidy(self, wanted_ids):
         """Keep and delete the folders of sessions that are over, each in
@@ -1986,6 +2093,8 @@ class Agent:
             if not entry.isdigit() or int(entry) in wanted_ids:
                 continue
             sid = int(entry)
+            if save_after(os.path.join(ROOT, entry)) > time.time():
+                continue
             with self.lock:
                 if sid in self.saving:
                     continue
@@ -2392,12 +2501,13 @@ class Agent:
 
 def owner_task(argv):
     """What the agent runs as the owner: ``save <home> <dst> <max> <max file>
-    <owner json>``."""
+    <owner json> [<files at a time>]``."""
     if argv[0] == "save":
         home, dst, max_bytes, max_file, owner = argv[1:6]
         max_bytes, max_file = int(max_bytes), int(max_file)
+        threads = int(argv[6]) if len(argv) > 6 else 1
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        _copied, skipped = copy_home(home, dst, max_bytes, max_file)
+        _copied, skipped = copy_home(home, dst, max_bytes, max_file, threads)
         with open(os.path.join(dst, "README.txt"), "w", encoding="utf-8") as fh:
             fh.write(
                 saved_note(
