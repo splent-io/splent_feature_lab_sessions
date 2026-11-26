@@ -10,9 +10,13 @@ browser ──https──> outer proxy ──> gateway (nginx, :80) ──> port
 ```
 
 Before forwarding `/console/` or `/v1/`, the gateway asks the portal
-(`/sessions/gate`, `auth_request`): a console needs its owner signed in, the
-API needs the booking's key (`sk-spark-<id>-...`). The portal answers where
-to and with what credential; neither reaches the browser.
+(`/sessions/gate`, `auth_request`): a console needs its owner signed in, or
+the console key of that booking (`spark-lab-<id>-...`, shown on the session
+page as an address for VS Code's Jupyter extension: it comes as
+`Authorization: token ...` and, on websockets, as `?token=...`, which the
+gateway takes out of the query and of its log). The API needs the booking's
+API key (`sk-spark-<id>-...`), which opens no console. The portal answers
+where to and with what credential; neither reaches the client.
 
 ## The portal's machine
 

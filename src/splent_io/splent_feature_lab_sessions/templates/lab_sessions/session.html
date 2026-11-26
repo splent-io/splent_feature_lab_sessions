@@ -89,6 +89,13 @@
     </div>
   </div>
 
+  <div class="ls-card">
+    <h2>{{ _('From VS Code') }}</h2>
+    <p class="small text-muted">{{ _('Run your notebooks on this machine without leaving VS Code. With the Jupyter extension, open a notebook, choose Select Kernel → Existing Jupyter Server…, paste this address and pick the kernel.') }}</p>
+    <div class="ls-field"><label>{{ _('Address') }}</label><code>{{ vscode_url }}</code></div>
+    <p class="small text-muted mb-0">{{ _('The code runs here, with your home, storage/ and the GPU; the notebook stays on your computer. The address opens this session only, while the booking is on: keep it to yourself.') }}</p>
+  </div>
+
   {% if reservation.mode != 'model' and local_models %}
   <div class="ls-card">
     <h2>{{ _('Models on this machine') }} <code class="small fw-normal">models-readonly/</code></h2>

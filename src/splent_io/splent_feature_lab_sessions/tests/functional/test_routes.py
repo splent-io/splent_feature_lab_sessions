@@ -11,7 +11,9 @@ from splent_io.splent_feature_auth.models import User
 from splent_io.splent_feature_lab_sessions.services import (
     api_key,
     booking_of_key,
+    booking_of_lab_key,
     console_token,
+    lab_key,
     ports,
 )
 from splent_io.splent_feature_reservations.models import (
@@ -252,6 +254,49 @@ def test_the_console_closes_when_the_booking_ends(test_client):
     assert _agent(test_client, 1).get_json() == {"sessions": []}
 
 
+def test_the_console_opens_with_its_key_from_outside_the_browser(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    other = _booking(test_client, ana, mode="code", nodes="2")
+    with test_client.application.app_context():
+        key, theirs, model_key = lab_key(rid), lab_key(other), api_key(rid)
+        secret = console_token(rid)
+    api = f"/console/{rid}/api/kernels"
+    channels = f"/console/{rid}/api/kernels/k1/channels?session_id=s1&token={key}"
+
+    starting = _gate(test_client, api, f"token {key}")
+    assert starting.status_code == 403
+    assert starting.headers["X-Gate-Reason"] == "starting"
+
+    _ready(test_client, rid, model=None)
+    # Nobody signed in: the key alone, in the header (HTTP) or the query
+    # (websockets), as VS Code's Jupyter extension sends it.
+    for ok in (_gate(test_client, api, f"token {key}"), _gate(test_client, channels)):
+        assert ok.status_code == 200
+        assert ok.headers["X-Gate-Upstream"] == f"10.200.0.11:{ports(rid)[1]}"
+        assert ok.headers["X-Gate-Authorization"] == f"token {secret}"
+    # Another booking's key, the model's key or a made-up one: no.
+    for wrong in (theirs, model_key, f"spark-lab-{rid}-{'0' * 40}", "x"):
+        assert _gate(test_client, api, f"token {wrong}").status_code == 401
+        assert _gate(test_client, f"{api}?token={wrong}").status_code == 401
+    # A console key opens no model.
+    assert _gate(test_client, "/v1/models", f"Bearer {key}").status_code == 401
+
+
+def test_a_console_key_stops_working_when_its_booking_ends(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    _ready(test_client, rid)
+    with test_client.application.app_context():
+        key = lab_key(rid)
+    assert _gate(test_client, f"/console/{rid}/api", f"token {key}").status_code == 200
+    with test_client.application.app_context():
+        r = db.session.get(Reservation, rid)
+        r.end = _now() - timedelta(minutes=1)
+        db.session.commit()
+    assert _gate(test_client, f"/console/{rid}/api", f"token {key}").status_code == 403
+
+
 def test_the_api_takes_the_bookings_key_and_nothing_else(test_client):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana)
@@ -297,6 +342,9 @@ def test_the_gate_opens_nothing_else(test_client):
 
 def test_keys_are_tied_to_their_booking(test_client):
     with test_client.application.app_context():
+        assert booking_of_lab_key(lab_key(7)) == 7
+        assert booking_of_lab_key(api_key(7)) is None
+        assert booking_of_key(lab_key(7)) is None
         assert booking_of_key(api_key(7)) == 7
         assert booking_of_key(api_key(7).replace("sk-spark-7-", "sk-spark-8-")) is None
         assert booking_of_key("sk-other") is None
@@ -313,11 +361,23 @@ def test_the_session_page_has_the_way_in(test_client):
     html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
     with test_client.application.app_context():
         assert api_key(rid) in html
+        assert f"/console/{rid}/?token={lab_key(rid)}" in html
     assert f"/console/{rid}/" in html and f"/sessions/{rid}/chat" in html
     assert f'href="/sessions/{rid}"' in test_client.get("/sessions").get_data(
         as_text=True
     )
     assert test_client.get(f"/sessions/{rid}/chat").status_code == 200
+
+
+def test_a_gpu_session_page_has_the_vs_code_address(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    with test_client.application.app_context():
+        assert f"/console/{rid}/?token={lab_key(rid)}" in html
+        assert api_key(rid) not in html
+    assert "Existing Jupyter Server" in html
 
 
 def test_nobody_sees_someone_elses_session(test_client):
@@ -1380,7 +1440,7 @@ def test_the_agents_say_which_images_they_run(test_client):
     assert kinds(1) == {"lab": "nvcr.io/nvidia/pytorch:25.10-py3"}
 
 
-def test_the_technical_sheet_shows_the_images(test_client):
+def test_the_technical_sheet_shows_the_images(test_client, spanish):
     from flask import render_template_string
     from flask_login import login_user
     from splent_framework.hooks.template_hooks import get_template_hooks

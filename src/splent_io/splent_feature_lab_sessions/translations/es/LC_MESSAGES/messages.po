@@ -848,3 +848,14 @@ msgstr "Arrancando el modelo…"
 #~ " archivos de más de 2 GB) y "
 #~ "se borra de la máquina."
 
+msgid "From VS Code"
+msgstr "Desde VS Code"
+
+msgid "Run your notebooks on this machine without leaving VS Code. With the Jupyter extension, open a notebook, choose Select Kernel → Existing Jupyter Server…, paste this address and pick the kernel."
+msgstr "Ejecuta tus notebooks en esta máquina sin salir de VS Code. Con la extensión Jupyter, abre un notebook, elige Select Kernel → Existing Jupyter Server…, pega esta dirección y escoge el kernel."
+
+msgid "Address"
+msgstr "Dirección"
+
+msgid "The code runs here, with your home, storage/ and the GPU; the notebook stays on your computer. The address opens this session only, while the booking is on: keep it to yourself."
+msgstr "El código se ejecuta aquí, con tu home, storage/ y la GPU; el notebook se queda en tu ordenador. La dirección abre solo esta sesión, mientras dure la reserva: no la compartas."

@@ -19,6 +19,7 @@ import hmac
 import math
 import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 
 from flask import current_app
 from splent_framework.db import db
@@ -47,6 +48,7 @@ CONSOLE_PORT_BASE = 45000
 PORT_SPAN = 15000
 
 API_KEY = re.compile(r"^sk-spark-(\d{1,10})-([0-9a-f]{40})$")
+LAB_KEY = re.compile(r"^spark-lab-(\d{1,10})-([0-9a-f]{40})$")
 CONSOLE_PATH = re.compile(r"^/console/(\d{1,10})(?:/|$)")
 
 
@@ -420,6 +422,36 @@ def console_token(reservation_id: int) -> str:
     return _secret("console", reservation_id)
 
 
+def lab_key(reservation_id: int) -> str:
+    """The key its owner opens the console with from outside the browser
+    (VS Code's Jupyter extension, as ``?token=`` in the server's address),
+    valid while the booking is on. Not the API key: that one is handed
+    around to call the model, and this one opens a terminal."""
+    return f"spark-lab-{reservation_id}-{_secret('lab', reservation_id)}"
+
+
+def booking_of_lab_key(key: str):
+    """The booking id a console key belongs to, None if it is not one."""
+    match = LAB_KEY.match((key or "").strip())
+    if not match:
+        return None
+    reservation_id = int(match.group(1))
+    if not hmac.compare_digest(match.group(2), _secret("lab", reservation_id)):
+        return None
+    return reservation_id
+
+
+def key_in(uri: str, authorization: str):
+    """The key a request to a console brings, if any: in its Authorization
+    (``token <key>``, as Jupyter clients send it, or ``Bearer <key>``) or
+    as ``token`` in its query (their websockets). None without one."""
+    scheme, _, value = (authorization or "").partition(" ")
+    if scheme.lower() in ("token", "bearer") and value.strip():
+        return value.strip()
+    found = parse_qs(urlsplit(uri or "").query).get("token")
+    return found[0] if found else None
+
+
 def booking_of_key(key: str):
     """The booking id an API key belongs to, None if it is not one of ours."""
     match = API_KEY.match((key or "").strip())
@@ -724,11 +756,21 @@ class LabSessionService(BaseService):
         uri = uri or ""
         match = CONSOLE_PATH.match(uri)
         if match:
-            if user is None or not user.is_authenticated:
-                return 401, None, None
-            reservation = self._on_now_by_id(int(match.group(1)))
-            if reservation is None or reservation.user_id != user.id:
-                return 403, None, None
+            console_id = int(match.group(1))
+            key = key_in(uri, authorization)
+            if key is not None:
+                # From outside the browser: the key of this very console.
+                if booking_of_lab_key(key) != console_id:
+                    return 401, None, None
+                reservation = self._on_now_by_id(console_id)
+                if reservation is None:
+                    return 403, None, None
+            else:
+                if user is None or not user.is_authenticated:
+                    return 401, None, None
+                reservation = self._on_now_by_id(console_id)
+                if reservation is None or reservation.user_id != user.id:
+                    return 403, None, None
             if self.state_of(reservation)["console"] != READY:
                 return 409, None, None
             address = node_address(reservation.node_list[0])

@@ -26,6 +26,7 @@ from splent_framework.services.service_locator import service_proxy
 from splent_io.splent_feature_lab_sessions import lab_sessions_bp
 from splent_io.splent_feature_lab_sessions.services import (
     api_key,
+    lab_key,
     incidents,
     is_embedding,
     models_on,
@@ -121,6 +122,8 @@ def session(reservation_id):
                 if reservation.mode == "model"
                 else None,
                 base_url=request.host_url.rstrip("/") + "/v1",
+                vscode_url=f"{request.host_url.rstrip('/')}/console/{reservation.id}/"
+                f"?token={lab_key(reservation.id)}",
                 resumed=resumed_from(reservation.id),
                 shared=shared_folders(reservation),
                 local_models=models_on(reservation.node_list[0])
