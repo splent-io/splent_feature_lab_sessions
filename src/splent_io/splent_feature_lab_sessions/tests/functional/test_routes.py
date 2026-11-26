@@ -382,6 +382,19 @@ def test_a_gpu_session_page_has_the_vs_code_address(test_client):
     assert "Existing Jupyter Server" in html
 
 
+def test_the_notebooks_steps_read_in_spanish(test_client, spanish):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "Instala la extensión <b>Jupyter</b>" in html
+    assert "Pulsa <b>Select Kernel</b>" in html
+    assert "Elige <b>Existing Jupyter Server…</b>" in html
+    assert "<code>!nvidia-smi</code>" in html
+    assert "<label>Dirección del servidor</label>" in html
+    assert "data-ls-copy" in html and ">Copiar</button>" in html
+
+
 def test_nobody_sees_someone_elses_session(test_client):
     ana = _user(test_client, "ana@us.es")
     _user(test_client, "bea@us.es")

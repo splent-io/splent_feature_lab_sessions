@@ -851,11 +851,26 @@ msgstr "Arrancando el modelo…"
 msgid "From VS Code"
 msgstr "Desde VS Code"
 
-msgid "Run your notebooks on this machine without leaving VS Code. With the Jupyter extension, open a notebook, choose Select Kernel → Existing Jupyter Server…, paste this address and pick the kernel."
-msgstr "Ejecuta tus notebooks en esta máquina sin salir de VS Code. Con la extensión Jupyter, abre un notebook, elige Select Kernel → Existing Jupyter Server…, pega esta dirección y escoge el kernel."
+msgid "Your notebooks open in VS Code on your computer and run on this machine. Step by step:"
+msgstr "Tus notebooks se abren en el VS Code de tu ordenador y se ejecutan en esta máquina. Paso a paso:"
 
-msgid "Address"
-msgstr "Dirección"
+msgid "Install the %(name)s extension, the one by Microsoft: in VS Code, click Extensions in the left bar (the icon of four squares), search for Jupyter and click Install. Only the first time."
+msgstr "Instala la extensión %(name)s, la de Microsoft: en VS Code, pulsa Extensiones en la barra de la izquierda (el icono de cuatro cuadrados), busca Jupyter y pulsa Install. Solo la primera vez."
+
+msgid "Open a notebook: double-click an .ipynb file of yours, or make a new one with File → New File… → Jupyter Notebook."
+msgstr "Abre un notebook: haz doble clic en un fichero .ipynb tuyo, o crea uno nuevo con File → New File… → Jupyter Notebook."
+
+msgid "Click %(button)s, at the top right of the notebook. If a kernel name is there instead, click that name and then Select Another Kernel…."
+msgstr "Pulsa %(button)s, arriba a la derecha del notebook. Si en su lugar aparece el nombre de un kernel, pulsa ese nombre y luego Select Another Kernel…."
+
+msgid "Choose %(option)s, paste the address below (the Copy button copies it) and press Enter. If it asks anything else, such as a name for the server, press Enter again."
+msgstr "Elige %(option)s, pega la dirección de abajo (el botón Copiar la copia) y pulsa Intro. Si te pregunta algo más, como un nombre para el servidor, pulsa Intro otra vez."
+
+msgid "Choose the %(kernel)s kernel. Done: every cell you run now runs on this machine. To check it, run a cell with %(cmd)s: it shows the machine's GPU."
+msgstr "Elige el kernel %(kernel)s. Listo: cada celda que ejecutes se ejecuta ahora en esta máquina. Para comprobarlo, ejecuta una celda con %(cmd)s: verás la GPU de la máquina."
+
+msgid "Server address"
+msgstr "Dirección del servidor"
 
 msgid "The code runs here, with your home, storage/ and the GPU; the notebook stays on your computer. The address opens this session only, while the booking is on: keep it to yourself."
 msgstr "El código se ejecuta aquí, con tu home, storage/ y la GPU; el notebook se queda en tu ordenador. La dirección abre solo esta sesión, mientras dure la reserva: no la compartas."
