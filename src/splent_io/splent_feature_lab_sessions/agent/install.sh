@@ -10,6 +10,8 @@ address=${1:?address of this machine on the portal tunnel}
 [ -f /etc/spark-agent.env ] || { echo "install spark-agent first" >&2; exit 1; }
 install -d -m 755 /opt/spark-sessions
 install -m 644 "$here/spark_sessions.py" /opt/spark-sessions/spark_sessions.py
+# Helpers other features ship (their agent/<name>.py) go in here, root's.
+install -d -m 755 /opt/spark-sessions/helpers
 install -m 644 "$here/spark-sessions.service" /etc/systemd/system/spark-sessions.service
 install -d -m 711 /var/lib/spark-sessions
 install -d -m 755 /var/lib/spark-models /var/lib/spark-models/hub

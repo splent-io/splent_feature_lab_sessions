@@ -10,11 +10,6 @@ share vLLM is told to take is the booking's GB over this.
 
 LAB_SESSIONS_SEARCH_URL: a SearXNG with its JSON format on, which the
 chat's web search asks. Empty, the chat has no web search.
-
-LAB_SESSIONS_VSCODE_TUNNELS (declared in [tool.splent.config_schema], bound
-at runtime: the settings panel may change it): whether a session's owner
-may open it in their desktop VS Code, through a VS Code tunnel. Off by
-default; turning it off closes the tunnels that are open.
 """
 
 import os

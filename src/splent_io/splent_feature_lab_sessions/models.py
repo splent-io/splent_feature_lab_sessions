@@ -14,9 +14,6 @@ READY = "ready"
 FAILED = "failed"
 #: States of each part (model, console) as the agent reports them.
 STATES = (STARTING, READY, FAILED)
-#: States of a VS Code tunnel as the agent reports them: being set up,
-#: waiting for its owner to sign in with GitHub, open, or stopped.
-VSCODE_STATES = ("starting", "login", "ready", "failed")
 
 
 class LabSession(db.Model):
@@ -49,13 +46,6 @@ class LabSession(db.Model):
     memory_used_mb = db.Column(db.Integer, nullable=True)
     gpu_memory_mb = db.Column(db.Integer, nullable=True)
     memory_limit_mb = db.Column(db.Integer, nullable=True)
-    #: Desktop VS Code: when its owner asked for the tunnel (None: not
-    #: asked, or closed), and how it goes as the agent says (VSCODE_STATES)
-    #: with its detail: the GitHub code, the link that opens it, or why it
-    #: failed.
-    vscode_asked_at = db.Column(db.DateTime, nullable=True)
-    vscode_state = db.Column(db.String(10), nullable=True)
-    vscode_detail = db.Column(db.String(300), nullable=False, default="")
 
     reservation = db.relationship("Reservation")
 

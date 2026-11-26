@@ -24,11 +24,10 @@ containers, labelled ``spark.session=<id>``:
   again later. Python environments (venv, conda) go in last, whole or not
   at all, with the room the work leaves; the trash is not kept. A session
   that continues an earlier one starts with its archive unpacked in its
-  home. When the portal allows it and the owner asks, the lab also runs
-  VS Code's tunnel (``code tunnel``, as the owner): their desktop VS Code
-  reaches it through Microsoft's tunnel service once they sign in with
-  GitHub. It keeps nothing in the home, and is stopped and unregistered
-  when they close it or the session ends.
+  home. The lab also runs the helpers the portal asks for (see HELPERS),
+  as the owner: programs other features of the portal add, installed on
+  the machine beside this agent; they are stopped when the portal says so
+  and before the lab goes.
   Its memory is the booking's for code (16 GB beside a model) and follows
   the booking when the portal changes it while the lab runs; what the lab
   uses, in RAM and on the GPU, goes with its report.
@@ -50,11 +49,13 @@ Europe/Madrid: the clock the containers show), SPARK_SESSIONS_SHARED_ROOTS
 portal asks to share is mounted read only in ~/groups only if it is an
 existing folder under one of them; empty, nothing is),
 SPARK_SESSIONS_SAVE_GB and SPARK_SESSIONS_SAVE_FILE_GB (how much of a home
-is kept, default 10 and 2) and SPARK_SESSIONS_SAVE_HOURS (how long one try
-to keep it may take, default 2). Secrets reach the
+is kept, default 10 and 2), SPARK_SESSIONS_SAVE_HOURS (how long one try
+to keep it may take, default 2) and SPARK_SESSIONS_HELPERS (the helpers'
+folder, default /opt/spark-sessions/helpers). Secrets reach the
 containers through 0600 env files, never through the command line.
 """
 
+import importlib.util
 import json
 import os
 import pwd
@@ -72,7 +73,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -113,35 +114,24 @@ SHARED_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 #: At most this many shared folders in a session.
 MAX_SHARED = 20
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-#: VS Code from the desktop: its command line, downloaded into the lab, and
-#: everything it keeps (the sign-in, the server, its extensions), under
-#: VSCODE_DIR: outside the home, so not kept with the session, and gone
-#: with the container.
-VSCODE_DIR = "/tmp/vscode"
-VSCODE_CLI = (
-    "https://code.visualstudio.com/sha/download?build=stable&os=cli-alpine-{arch}"
-)
-#: The tunnel's own process, found without finding the shell that looks.
-VSCODE_PROCESS = "[/]tmp/vscode/code tunnel --accept-server-license-terms"
-VSCODE_DEVICE = re.compile(
-    r"log into (https://github\.com/login/device)\S* and use code"
-    r" ([A-Z0-9]{4}-[A-Z0-9]{4})"
-)
-VSCODE_LINK = re.compile(r"https://vscode\.dev/tunnel/[\w./%~-]+")
-VSCODE_ENV = ("-e", f"VSCODE_CLI_DATA_DIR={VSCODE_DIR}/cli")
-#: What tells whether the tunnel runs, after the end of its log.
-VSCODE_LOOK = (
-    f"tail -c 20000 {VSCODE_DIR}/tunnel.log 2>/dev/null; echo; "
-    f'pgrep -f "{VSCODE_PROCESS}" >/dev/null && echo __running__'
-)
-#: What stops it and takes it off the owner's account.
-VSCODE_STOP = (
-    f"[ -x {VSCODE_DIR}/code ] || exit 0; "
-    f"{VSCODE_DIR}/code tunnel kill >/dev/null 2>&1; "
-    f'pkill -f "{VSCODE_PROCESS}"; '
-    f"{VSCODE_DIR}/code tunnel unregister >/dev/null 2>&1; "
-    f"rm -f {VSCODE_DIR}/tunnel.log; true"
-)
+#: Helpers: programs that other features of the portal run in a session's
+#: lab, as its owner, while the portal asks for them. Each is a module of
+#: the HELPERS folder, <name>.py, that the feature ships and the machine's
+#: admin installs (root's, written by nobody else: the agent loads it as
+#: root). It gives the shell lines the agent runs in the lab:
+#:   start(sid): runs it in lab ``sid`` (detached; what it says goes where
+#:       LOOK reads it),
+#:   LOOK: prints what it said and then, if it runs, a last line __running__,
+#:   STOP: stops it and undoes what it did outside the lab (cheap, and
+#:       harmless when it does not run: it is also run before a lab goes),
+#: state(said, running) -> (state, detail): what the portal is told, and
+#: optionally ENV: arguments for ``docker exec`` (such as ("-e", "X=1")).
+#: The portal asks with ``helpers`` in a session: {name: an int that changes
+#: each time it should start anew}; a helper left out is stopped.
+HELPERS = "/opt/spark-sessions/helpers"
+HELPER_NAME = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
+HELPER_PARTS = ("start", "LOOK", "STOP", "state")
+RUNNING_MARK = "__running__"
 PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
 
 
@@ -1364,46 +1354,53 @@ LAB_SETTINGS = {
 }
 
 
-def tunnel_name(sid):
-    """The name the tunnel of session ``sid`` takes in its owner's VS Code."""
-    return f"spark-{int(sid)}"
+def load_helpers(folder, owner=0):
+    """The helpers installed in ``folder``, by name: the modules there that
+    give HELPER_PARTS, in files and a folder ``owner`` owns and nobody else
+    may write. A module that is not so, or that fails to load, is left out
+    (and said in the log)."""
+    found = {}
+    try:
+        st = os.stat(folder)
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return found
+    if st.st_uid != owner or st.st_mode & 0o022:
+        log(f"spark-sessions: helpers in {folder} left out: others may write there")
+        return found
+    for file_name in names:
+        name, ext = os.path.splitext(file_name)
+        if ext != ".py" or not HELPER_NAME.match(name):
+            continue
+        path = os.path.join(folder, file_name)
+        try:
+            st = os.stat(path)
+            if st.st_uid != owner or st.st_mode & 0o022:
+                log(f"spark-sessions: helper {name} left out: others may write it")
+                continue
+            spec = importlib.util.spec_from_file_location(f"spark_helper_{name}", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception as e:
+            log(f"spark-sessions: helper {name} left out: {type(e).__name__}: {e}")
+            continue
+        missing = [part for part in HELPER_PARTS if not hasattr(module, part)]
+        if missing:
+            log(f"spark-sessions: helper {name} left out: no {', '.join(missing)}")
+            continue
+        found[name] = module
+    return found
 
 
-def vscode_command(sid):
-    """The shell line that runs VS Code's tunnel in lab ``sid``, as its
-    owner: the command line is downloaded the first time, and all the tunnel
-    says goes to tunnel.log, which the agent reads."""
-    d = VSCODE_DIR
-    return (
-        f"mkdir -p {d} && exec > {d}/tunnel.log 2>&1; "
-        'case "$(uname -m)" in aarch64|arm64) a=arm64;; x86_64|amd64) a=x64;; '
-        '*) echo "error: VS Code has no build for $(uname -m)"; exit 1;; esac; '
-        f'[ -x {d}/code ] || curl -sSfL "{VSCODE_CLI.format(arch="$a")}"'
-        f" | tar -xz -C {d}"
-        ' || { echo "error: VS Code could not be downloaded"; exit 1; }; '
-        f"exec {d}/code tunnel --accept-server-license-terms"
-        f" --name {tunnel_name(sid)}"
-        f" --server-data-dir {d}/server --extensions-dir {d}/extensions"
-    )
+def helper_state(module, said, running):
+    """(state, detail) that a helper's module reads in what it said, as
+    short printable text."""
+    state, detail = module.state(said, running)
 
+    def text(value, most):
+        return "".join(ch for ch in str(value or "") if ch.isprintable())[:most]
 
-def tunnel_state(log_text, running):
-    """(state, detail) of a VS Code tunnel, from what it said and whether it
-    runs: "ready" with the link that opens it, "login" with the code its
-    owner gives GitHub, "starting", or "failed" with its last words."""
-    text = ANSI.sub("", log_text or "")
-    links = VSCODE_LINK.findall(text)
-    if running and links:
-        return "ready", links[-1]
-    if running:
-        found = VSCODE_DEVICE.findall(text)
-        return ("login", found[-1][1]) if found else ("starting", "")
-    lines = [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.lstrip().startswith("*")
-    ]
-    return "failed", (lines[-1][:200] if lines else "VS Code stopped")
+    return text(state, 20), text(detail, 300)
 
 
 def past_folder(user, sid):
@@ -1739,11 +1736,13 @@ class Agent:
         self.downloading = set()
         #: What each code lab uses now (session id to its report's fields).
         self.memory = {}
-        #: VS Code: the ask each lab's tunnel was started for, the labs
-        #: looked at once since this agent started, and what to report.
-        self.vscode = {}
-        self.vscode_looked = set()
-        self.vscode_states = {}
+        #: Helpers (HELPERS): the modules installed, the ask each one runs
+        #: for in each lab, the (lab, helper) looked at once since this agent
+        #: started, and what to report, all by (session id, name).
+        self.helpers = load_helpers(env.get("SPARK_SESSIONS_HELPERS") or HELPERS)
+        self.helper_asks = {}
+        self.helper_looked = set()
+        self.helper_states = {}
         self.timings_file = os.path.join(ROOT, "start-times.json")
         try:
             with open(self.timings_file) as fh:
@@ -2082,11 +2081,11 @@ class Agent:
 
     def remove(self, name):
         if name.endswith("-lab"):
-            # Off the owner's VS Code before the lab goes.
-            self.stop_vscode(name)
+            # Its helpers undo what they did outside the lab before it goes.
             sid = int(name.split("-")[1][1:])
-            self.vscode.pop(sid, None)
-            self.vscode_states.pop(sid, None)
+            for helper in list(self.helpers):
+                self.stop_helper(helper, name)
+                self.forget_helper(sid, helper)
         docker("rm", "-f", name)
         self.started_at.pop(name, None)
         self.shown.pop(name, None)
@@ -2242,10 +2241,14 @@ class Agent:
         ):
             out["console"] = "ready"
         out.update(self.memory.get(sid, {}))
-        if sid in self.vscode_states:
-            # With the ask it is about: the portal takes it for that one only.
-            out["vscode"], out["vscode_detail"] = self.vscode_states[sid]
-            out["vscode_for"] = self.vscode.get(sid)
+        helpers = {}
+        for (of, helper), (state, detail) in self.helper_states.items():
+            if of == sid:
+                ask = self.helper_asks.get((sid, helper))
+                helpers[helper] = {"state": state, "detail": detail, "for": ask}
+        if helpers:
+            # With the ask each is about: the portal takes it for that one only.
+            out["helpers"] = helpers
         if session.get("model"):
             name = f"spark-s{sid}-model"
             model = containers.get(name)
@@ -2375,69 +2378,85 @@ class Agent:
         except Exception as e:
             log(f"spark-sessions: GPU check: {type(e).__name__}: {e}")
         try:
-            self.tend_vscode(wanted, containers)
+            self.tend_helpers(wanted, containers)
         except Exception as e:
-            log(f"spark-sessions: VS Code: {type(e).__name__}: {e}")
+            log(f"spark-sessions: helpers: {type(e).__name__}: {e}")
         return [self.report(s, containers) for s in wanted]
 
-    def look_vscode(self, name):
-        """(what the tunnel of lab ``name`` said, whether it runs)."""
-        _code, text = docker("exec", name, "sh", "-c", VSCODE_LOOK, timeout=20)
+    def look_helper(self, helper, name):
+        """(what ``helper`` said in lab ``name``, whether it runs)."""
+        module = self.helpers[helper]
+        _code, text = docker("exec", name, "sh", "-c", module.LOOK, timeout=20)
         lines = text.rstrip("\n").splitlines()
-        running = bool(lines) and lines[-1] == "__running__"
+        running = bool(lines) and lines[-1] == RUNNING_MARK
         return "\n".join(lines[:-1] if running else lines), running
 
-    def stop_vscode(self, name):
-        docker("exec", *VSCODE_ENV, name, "sh", "-c", VSCODE_STOP, timeout=40)
+    def stop_helper(self, helper, name):
+        module = self.helpers[helper]
+        env = tuple(getattr(module, "ENV", ()))
+        docker("exec", *env, name, "sh", "-c", module.STOP, timeout=40)
 
-    def tend_vscode(self, wanted, containers):
-        """Start, watch and stop each lab's VS Code tunnel as the portal says
-        (``vscode``: when its owner asked for it, None if they did not or the
-        portal does not allow it). A new ask starts it again."""
+    def forget_helper(self, sid, helper):
+        self.helper_asks.pop((sid, helper), None)
+        self.helper_states.pop((sid, helper), None)
+
+    def tend_helpers(self, wanted, containers):
+        """Start, watch and stop the helpers in each running lab as the
+        portal says: a new ask starts one anew, no ask stops it (one that
+        runs from before this agent started too). One the portal asks for
+        that this machine does not have is reported as failed."""
         for session in wanted:
             sid = int(session["id"])
             name = f"spark-s{sid}-lab"
             if not (containers.get(name) or (0, False))[1]:
                 continue
-            asked = session.get("vscode")
-            first_look = sid not in self.vscode_looked
-            self.vscode_looked.add(sid)
-            if not asked:
-                # Closed by its owner, or not allowed any more: stopped. A
-                # tunnel this agent did not start (it started again) too.
-                if sid in self.vscode or (first_look and self.look_vscode(name)[1]):
-                    self.stop_vscode(name)
-                    log(f"spark-sessions: closed the VS Code tunnel of session {sid}")
-                self.vscode.pop(sid, None)
-                self.vscode_states.pop(sid, None)
-                continue
-            said, running = self.look_vscode(name)
-            if sid not in self.vscode and running:
-                self.vscode[sid] = asked  # this agent started again
-            if self.vscode.get(sid) != asked:
-                if running:
-                    self.stop_vscode(name)
-                code, out = docker(
-                    "exec",
-                    "-d",
-                    *VSCODE_ENV,
-                    name,
-                    "sh",
-                    "-c",
-                    vscode_command(sid),
-                    timeout=20,
-                )
-                self.vscode[sid] = asked
-                if code == 0:
-                    log(f"spark-sessions: started the VS Code tunnel of session {sid}")
-                    self.vscode_states[sid] = ("starting", "")
-                else:
-                    self.vscode_states[sid] = (
+            asked_all = session.get("helpers")
+            asked_all = asked_all if isinstance(asked_all, dict) else {}
+            for helper, asked in asked_all.items():
+                if helper not in self.helpers and isinstance(asked, int):
+                    self.helper_asks[(sid, helper)] = asked
+                    self.helper_states[(sid, helper)] = (
                         "failed",
-                        out.strip()[-200:] or "docker exec failed",
+                        "this machine does not have it",
                     )
-                continue
-            self.vscode_states[sid] = tunnel_state(said, running)
+            for helper in self.helpers:
+                try:
+                    self.tend_helper(sid, name, helper, asked_all.get(helper))
+                except Exception as e:
+                    log(f"spark-sessions: helper {helper}: {type(e).__name__}: {e}")
+
+    def tend_helper(self, sid, name, helper, asked):
+        key = (sid, helper)
+        first_look = key not in self.helper_looked
+        self.helper_looked.add(key)
+        if not isinstance(asked, int) or isinstance(asked, bool):
+            if key in self.helper_asks or (
+                first_look and self.look_helper(helper, name)[1]
+            ):
+                self.stop_helper(helper, name)
+                log(f"spark-sessions: stopped {helper} in session {sid}")
+            self.forget_helper(sid, helper)
+            return
+        said, running = self.look_helper(helper, name)
+        if key not in self.helper_asks and running:
+            self.helper_asks[key] = asked  # this agent started again
+        if self.helper_asks.get(key) != asked:
+            if running:
+                self.stop_helper(helper, name)
+            module = self.helpers[helper]
+            env = tuple(getattr(module, "ENV", ()))
+            code, out = docker(
+                "exec", "-d", *env, name, "sh", "-c", module.start(sid), timeout=20
+            )
+            self.helper_asks[key] = asked
+            if code == 0:
+                log(f"spark-sessions: started {helper} in session {sid}")
+                self.helper_states[key] = ("starting", "")
+            else:
+                words = out.strip()[-200:] or "docker exec failed"
+                self.helper_states[key] = ("failed", words)
+            return
+        self.helper_states[key] = helper_state(self.helpers[helper], said, running)
 
     def fit_memory(self, wanted, containers):
         """Give each code lab the memory its booking has now (the portal

@@ -12,19 +12,15 @@ browser ──https──> outer proxy ──> gateway (nginx, :80) ──> port
 Before forwarding `/console/` or `/v1/`, the gateway asks the portal
 (`/sessions/gate`, `auth_request`): a console needs its owner signed in, or
 the console key of that booking (`spark-lab-<id>-...`, shown on the session
-page as an address for VS Code's Jupyter extension: it comes as
+page as an address for a Jupyter client on the owner's computer: it comes as
 `Authorization: token ...` and, on websockets, as `?token=...`, which the
 gateway takes out of the query and of its log). The API needs the booking's
 API key (`sk-spark-<id>-...`), which opens no console. The portal answers
 where to and with what credential; neither reaches the client.
 
-One way in does not pass this gateway: with LAB_SESSIONS_VSCODE_TUNNELS on
-(off by default, a runtime setting), an owner may open their session in
-their desktop VS Code. The agent then runs a VS Code tunnel in the lab, as
-the owner, which their VS Code reaches through Microsoft's tunnel service
-once they sign in with GitHub. The agent stops it and takes it off their
-account when they close it, when the setting is turned off and when the
-session ends.
+A helper another feature runs in the lab (register_lab_helper) may open
+another way in that does not pass this gateway: its feature says which and
+how it closes it.
 
 ## The portal's machine
 

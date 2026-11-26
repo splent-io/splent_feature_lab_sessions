@@ -170,6 +170,8 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
         ],
     )
     state = test_client.get(f"/sessions/{rid}/state").get_json()
+    # What helpers of other features add depends on the product.
+    assert isinstance(state.pop("helpers"), dict)
     assert state == {
         "over": False,
         "model": "starting",
@@ -179,8 +181,6 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
         "eta": 95,
         "seen": True,
         "used_gb": None,
-        "vscode": "off",
-        "vscode_detail": "",
     }
 
     _ready(test_client, rid)
@@ -371,7 +371,15 @@ def test_the_session_page_has_the_way_in(test_client):
     assert test_client.get(f"/sessions/{rid}/chat").status_code == 200
 
 
-def test_a_gpu_session_page_has_the_vs_code_address(test_client):
+@pytest.fixture
+def no_connect_hooks(monkeypatch):
+    """Nothing of other features in «From your computer»."""
+    from splent_framework.hooks import template_hooks
+
+    monkeypatch.setitem(template_hooks._hooks, "lab_sessions.session.connect", [])
+
+
+def test_a_gpu_session_page_has_the_client_address(test_client, no_connect_hooks):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana, mode="code")
     login(test_client, "ana@us.es", "test1234")
@@ -379,20 +387,41 @@ def test_a_gpu_session_page_has_the_vs_code_address(test_client):
     with test_client.application.app_context():
         assert f"/console/{rid}/?token={lab_key(rid)}" in html
         assert api_key(rid) not in html
-    assert "Existing Jupyter Server" in html
+    assert 'id="connect"' in html and "data-ls-copy" in html
 
 
-def test_the_notebooks_steps_read_in_spanish(test_client, spanish):
+def test_the_connect_card_reads_in_spanish(test_client, spanish, no_connect_hooks):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana, mode="code")
     login(test_client, "ana@us.es", "test1234")
     html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-    assert "Instala la extensión <b>Jupyter</b>" in html
-    assert "Pulsa <b>Select Kernel</b>" in html
-    assert "Elige <b>Existing Jupyter Server…</b>" in html
-    assert "<code>!nvidia-smi</code>" in html
+    assert "Desde tu ordenador" in html
+    assert "Un cliente Jupyter de tu ordenador" in html
     assert "<label>Dirección del servidor</label>" in html
     assert "data-ls-copy" in html and ">Copiar</button>" in html
+
+
+def test_another_feature_says_how_to_connect(test_client, monkeypatch):
+    from splent_framework.hooks import template_hooks
+    from splent_framework.hooks.template_hooks import register_template_hook
+
+    monkeypatch.setitem(template_hooks._hooks, "lab_sessions.session.connect", [])
+    seen = []
+
+    def card(reservation, state):
+        seen.append((reservation.id, state["console"]))
+        return '<p id="from-a-client">Our client</p>'
+
+    register_template_hook("lab_sessions.session.connect", card)
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert '<p id="from-a-client">Our client</p>' in html
+    assert "A Jupyter client on your computer" not in html
+    assert seen == [(rid, "starting")]
+    # The address stays, after what the feature says.
+    assert html.index("from-a-client") < html.index("data-ls-copy-text")
 
 
 def test_nobody_sees_someone_elses_session(test_client):
@@ -1483,129 +1512,80 @@ def test_the_technical_sheet_shows_the_images(test_client, spanish):
         assert render_template_string(page, n=2).strip() == ""
 
 
-# -- desktop VS Code --------------------------------------------------------
+# -- helpers of other features in the lab -------------------------------------
 
 
 @pytest.fixture
-def tunnels(test_app, monkeypatch):
-    monkeypatch.setitem(test_app.config, "LAB_SESSIONS_VSCODE_TUNNELS", True)
+def helpers(monkeypatch):
+    """Only the helpers a test registers (the product may bring its own)."""
+    from splent_io.splent_feature_lab_sessions import services
+
+    monkeypatch.setattr(services, "_lab_helpers", {})
+    return services
 
 
-@pytest.fixture
-def no_tunnels(test_app, monkeypatch):
-    """Off, whatever the product that runs the tests decides."""
-    monkeypatch.setitem(test_app.config, "LAB_SESSIONS_VSCODE_TUNNELS", False)
-
-
-@pytest.fixture
-def english(test_app, monkeypatch):
-    """The pages in the framework's default language, also when the product
-    that runs the tests has another one."""
-    monkeypatch.setitem(test_app.config, "BABEL_DEFAULT_LOCALE", "en")
-
-
-def _vscode_payload(client, node=1):
-    return {s["id"]: s["vscode"] for s in _agent(client, node).get_json()["sessions"]}
-
-
-def _tell(client, rid, state, detail="", ask=None, node=1):
-    report = {"id": rid, "model": None, "console": "ready", "vscode": state}
-    report.update({"vscode_detail": detail, "vscode_for": ask})
-    return _agent(client, node, [report])
-
-
-def test_desktop_vs_code_is_off_unless_the_product_allows_it(test_client, no_tunnels):
+def test_a_helper_runs_where_its_feature_wants_it(test_client, helpers):
     ana = _user(test_client, "ana@us.es")
-    rid = _booking(test_client, ana, mode="code")
-    _ready(test_client, rid, model=None)
-    login(test_client, "ana@us.es", "test1234")
-    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-    assert f'action="/sessions/{rid}/vscode"' not in html
-    assert test_client.post(f"/sessions/{rid}/vscode").status_code == 404
-    assert _vscode_payload(test_client) == {rid: None}
-    assert test_client.get(f"/sessions/{rid}/state").get_json()["vscode"] == "off"
+    bea = _user(test_client, "bea@us.es")
+    one = _booking(test_client, ana, mode="code")
+    two = _booking(test_client, bea, mode="code")
+    heard, seen = [], []
 
+    def wanted(r):
+        return 1700000000 if r.id == one else None
 
-def test_a_session_opens_in_desktop_vs_code(test_client, tunnels, english):
-    ana = _user(test_client, "ana@us.es")
-    rid = _booking(test_client, ana, mode="code")
-    _ready(test_client, rid, model=None)
-    login(test_client, "ana@us.es", "test1234")
-    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-    assert "Open in VS Code" in html and f'action="/sessions/{rid}/vscode"' in html
+    def record(reservation_id, said):
+        heard.append((reservation_id, said))
 
-    out = test_client.post(f"/sessions/{rid}/vscode")
-    assert out.status_code == 302 and out.headers["Location"].endswith(
-        f"/sessions/{rid}#vscode"
+    def state(r):
+        seen.append(r.id)
+        return {"state": "ready"}
+
+    helpers.register_lab_helper("notes", wanted, record, state)
+    sessions = {s["id"]: s for s in _agent(test_client, 1).get_json()["sessions"]}
+    assert sessions[one]["helpers"] == {"notes": 1700000000}
+    assert sessions[two]["helpers"] == {}
+
+    said = {"state": "ready", "detail": "", "for": 1700000000}
+    _agent(
+        test_client,
+        1,
+        [
+            {"id": one, "console": "ready", "helpers": {"notes": said, "other": said}},
+            {"id": two, "console": "ready", "helpers": "not a dict"},
+        ],
     )
-    ask = _vscode_payload(test_client)[rid]
-    assert isinstance(ask, int)
+    assert heard == [(one, said)]
 
-    def state():
-        return test_client.get(f"/sessions/{rid}/state").get_json()
-
-    assert state()["vscode"] == "starting"
-    _tell(test_client, rid, "login", "AB12-CD34", ask)
-    assert (state()["vscode"], state()["vscode_detail"]) == ("login", "AB12-CD34")
-    link = f"https://vscode.dev/tunnel/spark-{rid}/home/ana"
-    _tell(test_client, rid, "ready", link, ask)
-    assert (state()["vscode"], state()["vscode_detail"]) == ("ready", link)
-    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-    assert f'href="{link}"' in html and f"spark-{rid}" in html
-
-    # What the agent says of an earlier ask, or of no ask, is not taken.
-    _tell(test_client, rid, "failed", "old news", ask - 60)
-    assert state()["vscode"] == "ready"
-    # Nor a link or a code that is not one.
-    _tell(test_client, rid, "ready", "https://example.org/x", ask)
-    assert state()["vscode_detail"] == ""
-    _tell(test_client, rid, "login", "<script>", ask)
-    assert state()["vscode_detail"] == ""
-
-    test_client.post(f"/sessions/{rid}/vscode", data={"close": "1"})
-    assert _vscode_payload(test_client) == {rid: None}
-    _tell(test_client, rid, "ready", link, ask)
-    assert state()["vscode"] == "off"
+    login(test_client, "ana@us.es", "test1234")
+    state_json = test_client.get(f"/sessions/{one}/state").get_json()
+    assert state_json["helpers"] == {"notes": {"state": "ready"}}
+    assert seen == [one]
 
 
-def test_turning_desktop_vs_code_off_closes_the_tunnels(
-    test_client, test_app, tunnels, monkeypatch
-):
+def test_a_helper_that_fails_is_left_out(test_client, helpers):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana, mode="code")
-    _ready(test_client, rid, model=None)
-    login(test_client, "ana@us.es", "test1234")
-    test_client.post(f"/sessions/{rid}/vscode")
-    assert _vscode_payload(test_client)[rid] is not None
-    monkeypatch.setitem(test_app.config, "LAB_SESSIONS_VSCODE_TUNNELS", False)
-    assert _vscode_payload(test_client) == {rid: None}
-    assert test_client.get(f"/sessions/{rid}/state").get_json()["vscode"] == "off"
-    # Closing is always possible; opening is not.
-    assert test_client.post(f"/sessions/{rid}/vscode").status_code == 404
-    assert (
-        test_client.post(f"/sessions/{rid}/vscode", data={"close": "1"}).status_code
-        == 302
+
+    def broken(*args):
+        raise RuntimeError("no")
+
+    helpers.register_lab_helper("broken", broken, broken, broken)
+    helpers.register_lab_helper("fine", lambda r: 5, lambda *a: None)
+    [session] = _agent(test_client, 1).get_json()["sessions"]
+    assert session["helpers"] == {"fine": 5}
+    said = {"state": "ready", "detail": "", "for": 5}
+    out = _agent(
+        test_client, 1, [{"id": rid, "console": "ready", "helpers": {"broken": said}}]
     )
-
-
-def test_nobody_opens_someone_elses_session_in_vs_code(test_client, tunnels):
-    ana = _user(test_client, "ana@us.es")
-    _user(test_client, "bea@us.es")
-    rid = _booking(test_client, ana, mode="code")
-    login(test_client, "bea@us.es", "test1234")
-    assert test_client.post(f"/sessions/{rid}/vscode").status_code == 404
-    assert _vscode_payload(test_client) == {rid: None}
-
-
-def test_the_vs_code_card_reads_in_spanish(test_client, tunnels, spanish):
-    ana = _user(test_client, "ana@us.es")
-    rid = _booking(test_client, ana, mode="code")
-    _ready(test_client, rid, model=None)
+    assert out.status_code == 200
     login(test_client, "ana@us.es", "test1234")
-    test_client.post(f"/sessions/{rid}/vscode")
-    ask = _vscode_payload(test_client)[rid]
-    _tell(test_client, rid, "login", "AB12-CD34", ask)
-    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-    assert "Abrir en VS Code" in html and "Cerrar VS Code" in html
-    assert '<a href="https://github.com/login/device"' in html
-    assert "AB12-CD34" in html
+    state_json = test_client.get(f"/sessions/{rid}/state").get_json()
+    assert state_json["helpers"] == {} and state_json["console"] == "ready"
+
+
+def test_a_helper_needs_a_name_the_agent_can_load(helpers):
+    with pytest.raises(ValueError):
+        helpers.register_lab_helper("../x", lambda r: None, lambda *a: None)
+    with pytest.raises(ValueError):
+        helpers.register_lab_helper("Notes", lambda r: None, lambda *a: None)

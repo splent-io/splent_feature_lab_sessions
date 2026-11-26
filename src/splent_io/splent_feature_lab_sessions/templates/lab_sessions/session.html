@@ -38,8 +38,6 @@
 .ls-field label { width: 6.5rem; flex: none; font-size: .85rem; color: var(--s-text-secondary, #5b6678); }
 .ls-field code { flex: 1; padding: .35rem .55rem; background: var(--s-surface-hover, #f4f6fa); border-radius: .35rem; font-size: .82rem; word-break: break-all; }
 .ls-field .btn { flex: none; }
-.ls-steps { padding-left: 1.25rem; margin-bottom: .75rem; }
-.ls-steps li { margin-bottom: .3rem; }
 .ls-example { background: #0f1724; color: #e3e8f0; border-radius: .45rem; padding: .8rem 1rem; font-size: .78rem; overflow-x: auto; margin: .5rem 0 0; }
 </style>
 
@@ -92,44 +90,16 @@
     </div>
   </div>
 
-  <div class="ls-card" id="vscode">
-    <h2>{{ _('From VS Code') }}</h2>
-    {% if vscode_tunnels %}
-    {% set vs = state.vscode %}
-    <div data-ls-vscode data-state="{{ vs }}">
-      <p class="small text-muted">{{ _('Your own VS Code, working on this machine: files, terminal, debugger and extensions, with the GPU. You sign in with your GitHub account, and the connection goes through Microsoft\'s tunnel service.') }}</p>
-      <div data-when="off failed"{% if vs not in ('off', 'failed') %} hidden{% endif %}>
-        <p class="small text-danger" data-when="failed" data-ls-vscode-error{% if vs != 'failed' %} hidden{% endif %}>{{ state.vscode_detail if vs == 'failed' }}</p>
-        <form method="POST" action="{{ url_for('lab_sessions.vscode', reservation_id=reservation.id) }}" class="m-0">
-          {{ action_form.csrf_token }}
-          <button type="submit" class="btn btn-primary{% if state.console != 'ready' %} disabled{% endif %}" data-ls-open="console">{{ _('Open in VS Code') }}</button>
-        </form>
-      </div>
-      <p data-when="starting"{% if vs != 'starting' %} hidden{% endif %}>{{ _('Getting VS Code ready on the machine…') }}</p>
-      <div data-when="login"{% if vs != 'login' %} hidden{% endif %}>
-        <p>{{ _('Sign in with GitHub: open %(link)s and enter this code.', link='<a href="https://github.com/login/device" target="_blank" rel="noopener">github.com/login/device</a>'|safe) }}</p>
-        <p class="fs-4"><code data-ls-vscode-code>{{ state.vscode_detail if vs == 'login' }}</code></p>
-      </div>
-      <div data-when="ready"{% if vs != 'ready' %} hidden{% endif %}>
-        <p>{{ _('Ready. In VS Code, with the Remote - Tunnels extension, open the Remote Explorer and connect to %(name)s. Or open it in your browser:', name=tunnel) }} <a data-ls-vscode-link href="{{ state.vscode_detail if vs == 'ready' else '#' }}" target="_blank" rel="noopener">vscode.dev</a></p>
-      </div>
-      <form method="POST" action="{{ url_for('lab_sessions.vscode', reservation_id=reservation.id) }}" class="m-0" data-when="starting login ready"{% if vs not in ('starting', 'login', 'ready') %} hidden{% endif %}>
-        {{ action_form.csrf_token }}
-        <input type="hidden" name="close" value="1">
-        <button type="submit" class="btn btn-outline-secondary btn-sm">{{ _('Close VS Code') }}</button>
-      </form>
-      <p class="small text-muted mt-3 mb-1"><b>{{ _('Only notebooks') }}</b></p>
-    </div>
+  <div class="ls-card" id="connect">
+    <h2>{{ _('From your computer') }}</h2>
+    {# Other features say here how to connect from a program of theirs: a
+       callback of the slot lab_sessions.session.connect, given the booking
+       and the session's state, gives HTML. #}
+    {% set added %}{% for hook in get_template_hooks("lab_sessions.session.connect") %}{{ hook(reservation, state) | safe }}{% endfor %}{% endset %}
+    {% if added | trim %}{{ added }}{% else %}
+    <p class="small text-muted">{{ _('A Jupyter client on your computer (VS Code, PyCharm, JupyterLab Desktop…) can run its notebooks here: connect it to an existing Jupyter server with this address.') }}</p>
     {% endif %}
-    <p class="small text-muted mb-1">{{ _('Your notebooks open in VS Code on your computer and run on this machine. Step by step:') }}</p>
-    <ol class="small text-muted ls-steps">
-      <li>{{ _('Install the %(name)s extension, the one by Microsoft: in VS Code, click Extensions in the left bar (the icon of four squares), search for Jupyter and click Install. Only the first time.', name='<b>Jupyter</b>'|safe) }}</li>
-      <li>{{ _('Open a notebook: double-click an .ipynb file of yours, or make a new one with File → New File… → Jupyter Notebook.') }}</li>
-      <li>{{ _('Click %(button)s, at the top right of the notebook. If a kernel name is there instead, click that name and then Select Another Kernel….', button='<b>Select Kernel</b>'|safe) }}</li>
-      <li>{{ _('Choose %(option)s, paste the address below (the Copy button copies it) and press Enter. If it asks anything else, such as a name for the server, press Enter again.', option='<b>Existing Jupyter Server…</b>'|safe) }}</li>
-      <li>{{ _('Choose the %(kernel)s kernel. Done: every cell you run now runs on this machine. To check it, run a cell with %(cmd)s: it shows the machine\'s GPU.', kernel='<b>Python 3</b>'|safe, cmd='<code>!nvidia-smi</code>'|safe) }}</li>
-    </ol>
-    <div class="ls-field"><label>{{ _('Server address') }}</label><code data-ls-copy-text>{{ vscode_url }}</code><button type="button" class="btn btn-outline-secondary btn-sm" data-ls-copy data-done="{{ _('Copied') }}">{{ _('Copy') }}</button></div>
+    <div class="ls-field"><label>{{ _('Server address') }}</label><code data-ls-copy-text>{{ client_url }}</code><button type="button" class="btn btn-outline-secondary btn-sm" data-ls-copy data-done="{{ _('Copied') }}">{{ _('Copy') }}</button></div>
     <p class="small text-muted mb-0">{{ _('The code runs here, with your home, storage/ and the GPU; the notebook stays on your computer. The address opens this session only, while the booking is on: keep it to yourself.') }}</p>
   </div>
 
@@ -281,21 +251,6 @@ document.querySelectorAll('[data-ls-copy]').forEach(function (button) {
     var gb = Number(s.used_gb).toLocaleString(document.documentElement.lang || undefined, {maximumFractionDigits: 1});
     el.textContent = {{ _('Using %(used)s GB of %(gb)s GB', used='{used}', gb=reservation.memory_gb)|tojson }}.replace('{used}', gb);
   }
-  function vscode(s) {
-    var box = root.querySelector('[data-ls-vscode]');
-    if (!box || !s.vscode) return;
-    box.dataset.state = s.vscode;
-    box.querySelectorAll('[data-when]').forEach(function (el) {
-      el.hidden = el.dataset.when.split(' ').indexOf(s.vscode) < 0;
-    });
-    var detail = s.vscode_detail || '';
-    var code = box.querySelector('[data-ls-vscode-code]');
-    if (code) code.textContent = s.vscode === 'login' ? detail : '';
-    var link = box.querySelector('[data-ls-vscode-link]');
-    if (link) link.href = s.vscode === 'ready' && detail.indexOf('https://vscode.dev/') === 0 ? detail : '#';
-    var error = box.querySelector('[data-ls-vscode-error]');
-    if (error) error.textContent = s.vscode === 'failed' ? detail : '';
-  }
   function paint(part, value, progress) {
     if (!value) return;
     var badge = root.querySelector('[data-ls-part="' + part + '"]');
@@ -314,12 +269,14 @@ document.querySelectorAll('[data-ls-copy]').forEach(function (button) {
         if (!s) return;
         if (s.over) { window.location.reload(); return; }
         paint('model', s.model, s.progress); paint('console', s.console);
-        bar(s); used(s); vscode(s);
+        bar(s); used(s);
         var detail = root.querySelector('[data-ls-detail]');
         if (detail) {
           detail.textContent = words(s);
           detail.classList.toggle('is-failed', s.model === 'failed');
         }
+        // For what other features add to the page (helpers, the connect slot).
+        document.dispatchEvent(new CustomEvent('lab-session-state', {detail: s}));
       })
       .catch(function () {});
   }

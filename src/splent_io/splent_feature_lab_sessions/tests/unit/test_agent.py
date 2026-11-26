@@ -1855,62 +1855,72 @@ def test_what_a_lab_uses_goes_with_its_report(agent, monkeypatch, tmp_path):
     assert report["memory_used_mb"] == 3 * 1024 and report["gpu_memory_mb"] == 2048
 
 
-# -- VS Code ------------------------------------------------------------------
+# -- helpers ------------------------------------------------------------------
 
-BANNER = (
-    "*\n* Visual Studio Code Server\n*\n* By using the software, you agree to\n*\n"
-    "[2026-11-26 07:40:46] info Using GitHub for authentication, run `code tunnel"
-    " user login --provider <provider>` option to change this.\n"
-)
-DEVICE = (
-    "To grant access to the server, please log into"
-    " https://github.com/login/device and use code AB12-CD34\n"
-)
-LINK = "Open this link in your browser https://vscode.dev/tunnel/spark-7/home/ana\n"
+HELPER_SOURCE = """
+LOOK = "cat /tmp/notes.log; pgrep notes >/dev/null && echo __running__"
+STOP = "pkill notes; true"
+ENV = ("-e", "NOTES=1")
 
 
-def test_what_a_vs_code_tunnel_says_is_read(agent):
-    assert agent.tunnel_state("", True) == ("starting", "")
-    assert agent.tunnel_state(BANNER, True) == ("starting", "")
-    assert agent.tunnel_state(BANNER + DEVICE, True) == ("login", "AB12-CD34")
-    assert agent.tunnel_state(BANNER + DEVICE + LINK, True) == (
-        "ready",
-        "https://vscode.dev/tunnel/spark-7/home/ana",
-    )
-    failed = BANNER + DEVICE + "[2026-11-26] error Timed out waiting for login\n"
-    assert agent.tunnel_state(failed, False) == (
-        "failed",
-        "[2026-11-26] error Timed out waiting for login",
-    )
-    assert agent.tunnel_state("", False) == ("failed", "VS Code stopped")
+def start(sid):
+    return f"notes --session {sid} > /tmp/notes.log"
 
 
-def test_the_tunnel_keeps_nothing_in_the_home(agent):
-    line = agent.vscode_command(7)
-    assert "--name spark-7" in line and "--accept-server-license-terms" in line
-    assert "cli-alpine-$a" in line and "aarch64|arm64) a=arm64" in line
-    assert "/tmp/vscode/server" in line and "/tmp/vscode/extensions" in line
-    assert "$HOME" not in line and "/home" not in line
-    assert agent.VSCODE_ENV == ("-e", "VSCODE_CLI_DATA_DIR=/tmp/vscode/cli")
+def state(said, running):
+    if running:
+        return ("ready", said) if "open" in said else ("starting", "")
+    return "failed", said or "stopped"
+"""
+
+
+def _helpers_folder(tmp_path, source=HELPER_SOURCE, name="notes"):
+    folder = tmp_path / "helpers"
+    folder.mkdir(mode=0o755, exist_ok=True)
+    (folder / f"{name}.py").write_text(source)
+    (folder / f"{name}.py").chmod(0o644)
+    return folder
+
+
+def test_helpers_are_loaded_only_when_nobody_else_may_write_them(agent, tmp_path):
+    me = os.getuid()
+    folder = _helpers_folder(tmp_path)
+    (folder / "half.py").write_text("LOOK = ''\n")
+    (folder / "Bad-Name.py").write_text(HELPER_SOURCE)
+    (folder / "broken.py").write_text("raise RuntimeError('no')\n")
+    (folder / "notes.txt").write_text("not a module")
+    found = agent.load_helpers(str(folder), owner=me)
+    assert list(found) == ["notes"]
+    assert found["notes"].start(7) == "notes --session 7 > /tmp/notes.log"
+
+    (folder / "notes.py").chmod(0o666)
+    assert agent.load_helpers(str(folder), owner=me) == {}
+    (folder / "notes.py").chmod(0o644)
+    folder.chmod(0o777)
+    assert agent.load_helpers(str(folder), owner=me) == {}
+    folder.chmod(0o755)
+    # Not the owner it should be (root, on a machine): nothing.
+    assert agent.load_helpers(str(folder), owner=me + 1) == {}
+    assert agent.load_helpers(str(tmp_path / "none"), owner=me) == {}
 
 
 class _Lab:
-    """docker, as far as a lab's VS Code goes: whether the tunnel runs and
-    what its log says, and every command given."""
+    """docker, as far as a lab's helper goes: whether it runs and what it
+    said, and every command given."""
 
-    def __init__(self, agent):
-        self.agent = agent
-        self.running, self.log, self.calls = False, "", []
+    def __init__(self, helper):
+        self.helper = helper
+        self.running, self.said, self.calls = False, "", []
 
     def __call__(self, *args, timeout=60):
         self.calls.append(args)
         if args[0] == "exec" and "-d" in args:
-            self.running, self.log = True, BANNER
+            self.running, self.said = True, ""
             return 0, ""
-        if args[0] == "exec" and args[-1] == self.agent.VSCODE_LOOK:
-            return 0, self.log + "\n" + ("__running__\n" if self.running else "")
-        if args[0] == "exec" and args[-1] == self.agent.VSCODE_STOP:
-            self.running, self.log = False, ""
+        if args[0] == "exec" and args[-1] == self.helper.LOOK:
+            return 0, self.said + "\n" + ("__running__\n" if self.running else "")
+        if args[0] == "exec" and args[-1] == self.helper.STOP:
+            self.running, self.said = False, ""
             return 0, ""
         return 0, ""
 
@@ -1918,12 +1928,13 @@ class _Lab:
         return [c for c in self.calls if c[0] == "exec" and "-d" in c]
 
     def stopped(self):
-        return [c for c in self.calls if c[-1] == self.agent.VSCODE_STOP]
+        return [c for c in self.calls if c[-1] == self.helper.STOP]
 
 
-def _vscode_bot(agent, monkeypatch, tmp_path):
+def _helper_bot(agent, monkeypatch, tmp_path):
     bot = _bot(agent, monkeypatch, tmp_path)
-    lab = _Lab(agent)
+    bot.helpers = agent.load_helpers(str(_helpers_folder(tmp_path)), owner=os.getuid())
+    lab = _Lab(bot.helpers["notes"])
     monkeypatch.setattr(agent, "docker", lab)
     return bot, lab
 
@@ -1931,81 +1942,100 @@ def _vscode_bot(agent, monkeypatch, tmp_path):
 RUNNING = {"spark-s7-lab": (7, True)}
 
 
-def test_a_vs_code_tunnel_starts_when_asked_and_says_how_it_goes(
-    agent, monkeypatch, tmp_path
-):
-    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
-    session = _session(mode="code", model=None, vscode=1700000000)
-    bot.tend_vscode([session], RUNNING)
+def _code(**helpers):
+    return _session(mode="code", model=None, helpers=helpers)
+
+
+def test_a_helper_starts_when_asked_and_says_how_it_goes(agent, monkeypatch, tmp_path):
+    bot, lab = _helper_bot(agent, monkeypatch, tmp_path)
+    session = _code(notes=1700000000)
+    bot.tend_helpers([session], RUNNING)
     [start] = lab.started()
-    assert start[:4] == ("exec", "-d", "-e", "VSCODE_CLI_DATA_DIR=/tmp/vscode/cli")
-    assert start[4] == "spark-s7-lab" and "--name spark-7" in start[-1]
-    assert bot.vscode_states[7] == ("starting", "")
+    assert start[:5] == ("exec", "-d", "-e", "NOTES=1", "spark-s7-lab")
+    assert start[-1] == "notes --session 7 > /tmp/notes.log"
+    assert bot.helper_states[(7, "notes")] == ("starting", "")
 
-    lab.log = BANNER + DEVICE
-    bot.tend_vscode([session], RUNNING)
-    assert bot.vscode_states[7] == ("login", "AB12-CD34")
+    lab.said = "open at http://x"
+    bot.tend_helpers([session], RUNNING)
+    assert bot.helper_states[(7, "notes")] == ("ready", "open at http://x")
     out = bot.report(session, {})
-    assert out["vscode"] == "login" and out["vscode_detail"] == "AB12-CD34"
-    assert out["vscode_for"] == 1700000000
-
-    lab.log += LINK
-    bot.tend_vscode([session], RUNNING)
-    assert bot.vscode_states[7][0] == "ready"
+    assert out["helpers"] == {
+        "notes": {"state": "ready", "detail": "open at http://x", "for": 1700000000}
+    }
     assert len(lab.started()) == 1  # started once
 
 
-def test_a_closed_vs_code_tunnel_is_stopped_and_unregistered(
-    agent, monkeypatch, tmp_path
-):
-    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
-    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
-    bot.tend_vscode([_session(mode="code", model=None, vscode=None)], RUNNING)
+def test_a_helper_no_longer_asked_for_is_stopped(agent, monkeypatch, tmp_path):
+    bot, lab = _helper_bot(agent, monkeypatch, tmp_path)
+    bot.tend_helpers([_code(notes=1)], RUNNING)
+    bot.tend_helpers([_code()], RUNNING)
     assert len(lab.stopped()) == 1 and not lab.running
-    assert 7 not in bot.vscode_states and "vscode" not in bot.report(_session(), {})
-    assert "unregister" in agent.VSCODE_STOP and "tunnel kill" in agent.VSCODE_STOP
+    assert (7, "notes") not in bot.helper_states
+    assert "helpers" not in bot.report(_code(), {})
 
 
-def test_asking_again_starts_the_tunnel_again(agent, monkeypatch, tmp_path):
-    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
-    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
-    lab.running = False
-    lab.log = BANNER + "error Timed out waiting for login\n"
-    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
-    assert bot.vscode_states[7][0] == "failed"
-    bot.tend_vscode([_session(mode="code", model=None, vscode=2)], RUNNING)
-    assert len(lab.started()) == 2 and bot.vscode_states[7] == ("starting", "")
+def test_asking_again_starts_the_helper_again(agent, monkeypatch, tmp_path):
+    bot, lab = _helper_bot(agent, monkeypatch, tmp_path)
+    bot.tend_helpers([_code(notes=1)], RUNNING)
+    lab.running, lab.said = False, "error: it timed out"
+    bot.tend_helpers([_code(notes=1)], RUNNING)
+    assert bot.helper_states[(7, "notes")] == ("failed", "error: it timed out")
+    bot.tend_helpers([_code(notes=2)], RUNNING)
+    assert len(lab.started()) == 2
+    assert bot.helper_states[(7, "notes")] == ("starting", "")
 
 
-def test_an_agent_that_started_again_keeps_or_closes_what_runs(
+def test_an_agent_that_started_again_keeps_or_stops_what_runs(
     agent, monkeypatch, tmp_path
 ):
-    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
-    lab.running, lab.log = True, BANNER + DEVICE
-    bot.tend_vscode([_session(mode="code", model=None, vscode=5)], RUNNING)
-    assert lab.started() == [] and bot.vscode_states[7] == ("login", "AB12-CD34")
+    bot, lab = _helper_bot(agent, monkeypatch, tmp_path)
+    lab.running, lab.said = True, "open"
+    bot.tend_helpers([_code(notes=5)], RUNNING)
+    assert lab.started() == [] and bot.helper_states[(7, "notes")][0] == "ready"
 
-    other, lab2 = _vscode_bot(agent, monkeypatch, tmp_path)
+    other, lab2 = _helper_bot(agent, monkeypatch, tmp_path)
     lab2.running = True
-    other.tend_vscode([_session(mode="code", model=None, vscode=None)], RUNNING)
+    other.tend_helpers([_code()], RUNNING)
     assert len(lab2.stopped()) == 1
     # Looked at once: no more looks while nothing is asked.
-    other.tend_vscode([_session(mode="code", model=None, vscode=None)], RUNNING)
+    other.tend_helpers([_code()], RUNNING)
     assert len(lab2.calls) == 2
 
 
-def test_a_lab_that_goes_takes_its_tunnel_off_first(agent, monkeypatch, tmp_path):
-    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
-    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
+def test_a_lab_that_goes_stops_its_helpers_first(agent, monkeypatch, tmp_path):
+    bot, lab = _helper_bot(agent, monkeypatch, tmp_path)
+    bot.tend_helpers([_code(notes=1)], RUNNING)
     bot.remove("spark-s7-lab")
-    stop = next(i for i, c in enumerate(lab.calls) if c[-1] == agent.VSCODE_STOP)
+    stop = next(i for i, c in enumerate(lab.calls) if c[-1] == lab.helper.STOP)
     rm = next(i for i, c in enumerate(lab.calls) if c[:2] == ("rm", "-f"))
-    assert stop < rm and 7 not in bot.vscode
+    assert stop < rm and (7, "notes") not in bot.helper_asks
     bot.remove("spark-s7-model")
     assert len(lab.stopped()) == 1
 
 
-def test_no_lab_no_tunnel(agent, monkeypatch, tmp_path):
-    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
-    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], {})
+def test_no_lab_no_helper(agent, monkeypatch, tmp_path):
+    bot, lab = _helper_bot(agent, monkeypatch, tmp_path)
+    bot.tend_helpers([_code(notes=1)], {})
     assert lab.calls == []
+
+
+def test_a_helper_this_machine_does_not_have_is_reported(agent, monkeypatch, tmp_path):
+    bot, lab = _helper_bot(agent, monkeypatch, tmp_path)
+    session = _code(other=3)
+    bot.tend_helpers([session], RUNNING)
+    assert bot.report(session, {})["helpers"] == {
+        "other": {
+            "state": "failed",
+            "detail": "this machine does not have it",
+            "for": 3,
+        }
+    }
+
+
+def test_what_a_helper_reads_is_kept_short_and_printable(agent):
+    class Loud:
+        @staticmethod
+        def state(said, running):
+            return "ready\x1b", "x" * 500 + "\n"
+
+    assert agent.helper_state(Loud, "", True) == ("ready", "x" * 300)
