@@ -859,3 +859,24 @@ msgstr "Dirección"
 
 msgid "The code runs here, with your home, storage/ and the GPU; the notebook stays on your computer. The address opens this session only, while the booking is on: keep it to yourself."
 msgstr "El código se ejecuta aquí, con tu home, storage/ y la GPU; el notebook se queda en tu ordenador. La dirección abre solo esta sesión, mientras dure la reserva: no la compartas."
+
+msgid "Your own VS Code, working on this machine: files, terminal, debugger and extensions, with the GPU. You sign in with your GitHub account, and the connection goes through Microsoft's tunnel service."
+msgstr "Tu propio VS Code trabajando en esta máquina: ficheros, terminal, depurador y extensiones, con la GPU. Entras con tu cuenta de GitHub y la conexión pasa por el servicio de túneles de Microsoft."
+
+msgid "Open in VS Code"
+msgstr "Abrir en VS Code"
+
+msgid "Getting VS Code ready on the machine…"
+msgstr "Preparando VS Code en la máquina…"
+
+msgid "Sign in with GitHub: open %(link)s and enter this code."
+msgstr "Entra con GitHub: abre %(link)s y escribe este código."
+
+msgid "Ready. In VS Code, with the Remote - Tunnels extension, open the Remote Explorer and connect to %(name)s. Or open it in your browser:"
+msgstr "Listo. En VS Code, con la extensión Remote - Tunnels, abre el Explorador remoto y conéctate a %(name)s. O ábrelo en el navegador:"
+
+msgid "Close VS Code"
+msgstr "Cerrar VS Code"
+
+msgid "Only notebooks"
+msgstr "Solo notebooks"

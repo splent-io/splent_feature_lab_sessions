@@ -89,8 +89,35 @@
     </div>
   </div>
 
-  <div class="ls-card">
+  <div class="ls-card" id="vscode">
     <h2>{{ _('From VS Code') }}</h2>
+    {% if vscode_tunnels %}
+    {% set vs = state.vscode %}
+    <div data-ls-vscode data-state="{{ vs }}">
+      <p class="small text-muted">{{ _('Your own VS Code, working on this machine: files, terminal, debugger and extensions, with the GPU. You sign in with your GitHub account, and the connection goes through Microsoft\'s tunnel service.') }}</p>
+      <div data-when="off failed"{% if vs not in ('off', 'failed') %} hidden{% endif %}>
+        <p class="small text-danger" data-when="failed" data-ls-vscode-error{% if vs != 'failed' %} hidden{% endif %}>{{ state.vscode_detail if vs == 'failed' }}</p>
+        <form method="POST" action="{{ url_for('lab_sessions.vscode', reservation_id=reservation.id) }}" class="m-0">
+          {{ action_form.csrf_token }}
+          <button type="submit" class="btn btn-primary{% if state.console != 'ready' %} disabled{% endif %}" data-ls-open="console">{{ _('Open in VS Code') }}</button>
+        </form>
+      </div>
+      <p data-when="starting"{% if vs != 'starting' %} hidden{% endif %}>{{ _('Getting VS Code ready on the machine…') }}</p>
+      <div data-when="login"{% if vs != 'login' %} hidden{% endif %}>
+        <p>{{ _('Sign in with GitHub: open %(link)s and enter this code.', link='<a href="https://github.com/login/device" target="_blank" rel="noopener">github.com/login/device</a>'|safe) }}</p>
+        <p class="fs-4"><code data-ls-vscode-code>{{ state.vscode_detail if vs == 'login' }}</code></p>
+      </div>
+      <div data-when="ready"{% if vs != 'ready' %} hidden{% endif %}>
+        <p>{{ _('Ready. In VS Code, with the Remote - Tunnels extension, open the Remote Explorer and connect to %(name)s. Or open it in your browser:', name=tunnel) }} <a data-ls-vscode-link href="{{ state.vscode_detail if vs == 'ready' else '#' }}" target="_blank" rel="noopener">vscode.dev</a></p>
+      </div>
+      <form method="POST" action="{{ url_for('lab_sessions.vscode', reservation_id=reservation.id) }}" class="m-0" data-when="starting login ready"{% if vs not in ('starting', 'login', 'ready') %} hidden{% endif %}>
+        {{ action_form.csrf_token }}
+        <input type="hidden" name="close" value="1">
+        <button type="submit" class="btn btn-outline-secondary btn-sm">{{ _('Close VS Code') }}</button>
+      </form>
+      <p class="small text-muted mt-3 mb-1"><b>{{ _('Only notebooks') }}</b></p>
+    </div>
+    {% endif %}
     <p class="small text-muted">{{ _('Run your notebooks on this machine without leaving VS Code. With the Jupyter extension, open a notebook, choose Select Kernel → Existing Jupyter Server…, paste this address and pick the kernel.') }}</p>
     <div class="ls-field"><label>{{ _('Address') }}</label><code>{{ vscode_url }}</code></div>
     <p class="small text-muted mb-0">{{ _('The code runs here, with your home, storage/ and the GPU; the notebook stays on your computer. The address opens this session only, while the booking is on: keep it to yourself.') }}</p>
@@ -234,6 +261,21 @@ document.querySelectorAll('[data-ls-sort]').forEach(function (table) {
     var gb = Number(s.used_gb).toLocaleString(document.documentElement.lang || undefined, {maximumFractionDigits: 1});
     el.textContent = {{ _('Using %(used)s GB of %(gb)s GB', used='{used}', gb=reservation.memory_gb)|tojson }}.replace('{used}', gb);
   }
+  function vscode(s) {
+    var box = root.querySelector('[data-ls-vscode]');
+    if (!box || !s.vscode) return;
+    box.dataset.state = s.vscode;
+    box.querySelectorAll('[data-when]').forEach(function (el) {
+      el.hidden = el.dataset.when.split(' ').indexOf(s.vscode) < 0;
+    });
+    var detail = s.vscode_detail || '';
+    var code = box.querySelector('[data-ls-vscode-code]');
+    if (code) code.textContent = s.vscode === 'login' ? detail : '';
+    var link = box.querySelector('[data-ls-vscode-link]');
+    if (link) link.href = s.vscode === 'ready' && detail.indexOf('https://vscode.dev/') === 0 ? detail : '#';
+    var error = box.querySelector('[data-ls-vscode-error]');
+    if (error) error.textContent = s.vscode === 'failed' ? detail : '';
+  }
   function paint(part, value, progress) {
     if (!value) return;
     var badge = root.querySelector('[data-ls-part="' + part + '"]');
@@ -241,8 +283,9 @@ document.querySelectorAll('[data-ls-sort]').forEach(function (table) {
       badge.dataset.lsState = value;
       badge.textContent = value === 'starting' && progress != null ? progress + ' %' : (labels[value] || value);
     }
-    var open = root.querySelector('[data-ls-open="' + part + '"]');
-    if (open) open.classList.toggle('disabled', value !== 'ready');
+    root.querySelectorAll('[data-ls-open="' + part + '"]').forEach(function (open) {
+      open.classList.toggle('disabled', value !== 'ready');
+    });
   }
   function tick() {
     fetch(root.dataset.stateUrl, {credentials: 'same-origin', cache: 'no-store'})
@@ -251,7 +294,7 @@ document.querySelectorAll('[data-ls-sort]').forEach(function (table) {
         if (!s) return;
         if (s.over) { window.location.reload(); return; }
         paint('model', s.model, s.progress); paint('console', s.console);
-        bar(s); used(s);
+        bar(s); used(s); vscode(s);
         var detail = root.querySelector('[data-ls-detail]');
         if (detail) {
           detail.textContent = words(s);

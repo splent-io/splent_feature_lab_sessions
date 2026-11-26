@@ -44,7 +44,7 @@ description = "What a booking runs on its machine while it is on: the model behi
 archetype = "full"
 
 [tool.splent.contract.provides]
-routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/chat/file", "/sessions/<int:reservation_id>/chat/read", "/sessions/<int:reservation_id>/chat/search", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/admin/incidents", "/sessions/admin/incidents/reviewed", "/sessions/admin/usage", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
+routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/chat/file", "/sessions/<int:reservation_id>/chat/read", "/sessions/<int:reservation_id>/chat/search", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/<int:reservation_id>/vscode", "/sessions/admin/incidents", "/sessions/admin/incidents/reviewed", "/sessions/admin/usage", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
 blueprints = ["lab_sessions_bp"]
 models     = ["CachedModel", "LabIncident", "LabSession", "NodeImage", "SavedSession", "SessionResume", "StartTime"]
 commands   = []
@@ -57,7 +57,7 @@ docker     = []
 [tool.splent.contract.requires]
 features = ["auth", "reservations"]
 features_optional = ["lab_storage", "node_monitor"]
-env_vars = ["LAB_SESSIONS_MACHINE_GB", "LAB_SESSIONS_NODE_ADDRESSES", "LAB_SESSIONS_SEARCH_URL", "MODEL"]
+env_vars = ["LAB_SESSIONS_MACHINE_GB", "LAB_SESSIONS_NODE_ADDRESSES", "LAB_SESSIONS_SEARCH_URL", "LAB_SESSIONS_VSCODE_TUNNELS", "MODEL"]
 signals  = []
 
 [tool.splent.contract.extensible]
@@ -72,3 +72,10 @@ routes    = true
 LAB_SESSIONS_NODE_ADDRESSES = "10.200.0.11,10.200.0.12"
 # Memory of each machine, to give a model its share of the GPU.
 LAB_SESSIONS_MACHINE_GB = "128"
+# Whether a session's owner may open it in their desktop VS Code (a VS Code
+# tunnel run in the lab, reached through Microsoft's tunnel service with the
+# owner's GitHub account, outside the portal's gateway). Off by default.
+LAB_SESSIONS_VSCODE_TUNNELS = false
+
+[tool.splent.config_schema]
+LAB_SESSIONS_VSCODE_TUNNELS = { type = "bool", bind = "runtime", label = "Open sessions in desktop VS Code", help = "Lets each session's owner run a VS Code tunnel in their lab and reach it from their own VS Code, signing in with GitHub. The connection goes through Microsoft's tunnel service, not through the portal's gateway. Turning it off closes the tunnels that are open." }

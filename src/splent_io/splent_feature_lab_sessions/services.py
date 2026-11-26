@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from flask import current_app
 from splent_framework.db import db
+from splent_framework.params import param
 from splent_framework.services.BaseService import BaseService
 
 from splent_io.splent_feature_lab_sessions.models import (
@@ -30,6 +31,7 @@ from splent_io.splent_feature_lab_sessions.models import (
     READY,
     STARTING,
     STATES,
+    VSCODE_STATES,
     INCIDENT_KINDS,
     CachedModel,
     LabIncident,
@@ -49,6 +51,10 @@ PORT_SPAN = 15000
 
 API_KEY = re.compile(r"^sk-spark-(\d{1,10})-([0-9a-f]{40})$")
 LAB_KEY = re.compile(r"^spark-lab-(\d{1,10})-([0-9a-f]{40})$")
+#: What the agent may say of a VS Code tunnel: the code its owner gives
+#: GitHub, and the link that opens it.
+VSCODE_CODE = re.compile(r"^[A-Z0-9]{4}-[A-Z0-9]{4}$")
+VSCODE_LINK = re.compile(r"^https://vscode\.dev/tunnel/[\w./%~-]{1,250}$")
 CONSOLE_PATH = re.compile(r"^/console/(\d{1,10})(?:/|$)")
 
 
@@ -441,6 +447,36 @@ def booking_of_lab_key(key: str):
     return reservation_id
 
 
+def vscode_allowed() -> bool:
+    """Whether owners may open their sessions in desktop VS Code."""
+    return bool(param("lab_sessions", "LAB_SESSIONS_VSCODE_TUNNELS"))
+
+
+def tunnel_name(reservation_id: int) -> str:
+    """The name a session's tunnel takes in its owner's VS Code (the
+    agent's tunnel_name)."""
+    return f"spark-{int(reservation_id)}"
+
+
+def vscode_ask(row) -> int | None:
+    """What the agent is told for a session's tunnel: when its owner asked
+    for it, in seconds (a new ask starts it again), None for no tunnel."""
+    if row is None or row.vscode_asked_at is None:
+        return None
+    return int((row.vscode_asked_at - datetime(1970, 1, 1)).total_seconds())
+
+
+def _vscode_detail(state: str, detail) -> str:
+    text = "".join(ch for ch in str(detail or "") if ch.isprintable()).strip()
+    if state == "login":
+        return text if VSCODE_CODE.match(text) else ""
+    if state == "ready":
+        return text if VSCODE_LINK.match(text) else ""
+    if state == "failed":
+        return text[:300]
+    return ""
+
+
 def key_in(uri: str, authorization: str):
     """The key a request to a console brings, if any: in its Authorization
     (``token <key>``, as Jupyter clients send it, or ``Bearer <key>``) or
@@ -595,6 +631,16 @@ class LabSessionService(BaseService):
             )
             or []
         }
+        rows = {
+            row.reservation_id: row
+            for row in _quiet(
+                lambda: LabSession.query.filter(
+                    LabSession.reservation_id.in_([r.id for r in on] or [0])
+                ).all()
+            )
+            or []
+        }
+        tunnels = vscode_allowed()
         here = {n for n, nodes in cached_by_node().items() if node in nodes}
         expected = start_estimates(
             [
@@ -631,6 +677,7 @@ class LabSessionService(BaseService):
                         {"name": f["name"], "path": f["path"]}
                         for f in shared_folders(r)
                     ],
+                    "vscode": vscode_ask(rows.get(r.id)) if tunnels else None,
                 }
             )
         return sessions
@@ -720,6 +767,15 @@ class LabSessionService(BaseService):
             row.eta = _bounded(report.get("eta"), 0, 24 * 3600)
             for name in ("memory_used_mb", "gpu_memory_mb", "memory_limit_mb"):
                 setattr(row, name, _bounded(report.get(name), 0, 10**7))
+            ask = vscode_ask(row)
+            vscode = report.get("vscode")
+            if ask is None:
+                row.vscode_state, row.vscode_detail = None, ""
+            elif vscode in VSCODE_STATES and report.get("vscode_for") == ask:
+                # Only what the agent says of this very ask: a report from
+                # before a new one says nothing of it.
+                row.vscode_state = vscode
+                row.vscode_detail = _vscode_detail(vscode, report.get("vscode_detail"))
             row.updated_at = utcnow()
             kept += 1
         db.session.commit()
@@ -743,7 +799,39 @@ class LabSessionService(BaseService):
             "eta": row.eta if fresh else None,
             "seen": fresh,
             "used_gb": None if used is None else round(used / 1024, 1),
+            **self.vscode_of(row),
         }
+
+    def vscode_of(self, row) -> dict:
+        """How the session's VS Code tunnel goes, for the page: "off" (not
+        asked, or not allowed), else the agent's state with its detail."""
+        if row is None or row.vscode_asked_at is None or not vscode_allowed():
+            return {"vscode": "off", "vscode_detail": ""}
+        if _fresh(row) and row.vscode_state in VSCODE_STATES:
+            return {"vscode": row.vscode_state, "vscode_detail": row.vscode_detail}
+        return {"vscode": "starting", "vscode_detail": ""}
+
+    def ask_vscode(self, reservation) -> None:
+        """Its owner asks to open the session in VS Code (again, if it was:
+        the agent starts the tunnel anew)."""
+        row = db.session.get(LabSession, reservation.id)
+        if row is None:
+            row = LabSession(
+                reservation_id=reservation.id, node=reservation.node_list[0]
+            )
+            db.session.add(row)
+        row.vscode_asked_at = utcnow()
+        row.vscode_state, row.vscode_detail = None, ""
+        db.session.commit()
+
+    def close_vscode(self, reservation) -> None:
+        """Its owner closes the tunnel: the agent stops it and takes it off
+        their account."""
+        row = db.session.get(LabSession, reservation.id)
+        if row is not None:
+            row.vscode_asked_at = None
+            row.vscode_state, row.vscode_detail = None, ""
+            db.session.commit()
 
     # -- the gateway -------------------------------------------------------
 

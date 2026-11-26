@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-26 07:34+0000\n"
+"POT-Creation-Date: 2026-11-26 07:49+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -124,22 +124,22 @@ msgstr ""
 msgid "vLLM for newer models"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:158
+#: src/splent_io/splent_feature_lab_sessions/routes.py:186
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:165
+#: src/splent_io/splent_feature_lab_sessions/routes.py:193
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
 "session %(num)s once approved."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:234
+#: src/splent_io/splent_feature_lab_sessions/routes.py:262
 msgid "Nothing to search for."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:264
+#: src/splent_io/splent_feature_lab_sessions/routes.py:292
 msgid "No file."
 msgstr ""
 
@@ -227,8 +227,8 @@ msgstr ""
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:60
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:177
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:104
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:128
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:131
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:155
 msgid "Model"
 msgstr ""
 
@@ -558,17 +558,17 @@ msgid "Change the time"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:197
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:224
 msgid "Ready"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:197
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:224
 msgid "Failed"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:5
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:197
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:224
 msgid "Starting…"
 msgstr ""
 
@@ -591,7 +591,7 @@ msgid "The model"
 msgstr ""
 
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:63
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:235
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:262
 #, python-format
 msgid "Using %(used)s GB of %(gb)s GB"
 msgstr ""
@@ -633,93 +633,128 @@ msgstr ""
 msgid "From VS Code"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:94
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:97
+msgid ""
+"Your own VS Code, working on this machine: files, terminal, debugger and "
+"extensions, with the GPU. You sign in with your GitHub account, and the "
+"connection goes through Microsoft's tunnel service."
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:102
+msgid "Open in VS Code"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:105
+msgid "Getting VS Code ready on the machine…"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:107
+#, python-format
+msgid "Sign in with GitHub: open %(link)s and enter this code."
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:111
+#, python-format
+msgid ""
+"Ready. In VS Code, with the Remote - Tunnels extension, open the Remote "
+"Explorer and connect to %(name)s. Or open it in your browser:"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:116
+msgid "Close VS Code"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:118
+msgid "Only notebooks"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:121
 msgid ""
 "Run your notebooks on this machine without leaving VS Code. With the "
 "Jupyter extension, open a notebook, choose Select Kernel → Existing "
 "Jupyter Server…, paste this address and pick the kernel."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:95
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:122
 msgid "Address"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:96
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:123
 msgid ""
 "The code runs here, with your home, storage/ and the GPU; the notebook "
 "stays on your computer. The address opens this session only, while the "
 "booking is on: keep it to yourself."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:101
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:128
 msgid "Models on this machine"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:106
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:133
 msgid "Kind"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:124
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:151
 msgid "The API"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:125
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:152
 msgid ""
 "OpenAI-compatible. Already set in JupyterLab as OPENAI_BASE_URL, "
 "OPENAI_API_KEY and MODEL."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:126
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:153
 msgid "Base URL"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:127
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:154
 msgid "Key"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:160
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:187
 msgid "Your files"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:162
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:189
 msgid "your storage: it stays"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:163
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:190
 msgid "downloaded models, read only"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:164
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:191
 #, python-format
 msgid "the rest of your home, at %(time)s"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:200
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:227
 msgid "Almost there: the API is opening."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:201
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:228
 msgid "Preparing the GPU…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:202
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:229
 msgid "Loading the model into memory…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:203
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:230
 msgid "Downloading the model…"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:207
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:234
 msgid "less than a minute left"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:208
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:235
 #, python-format
 msgid "about %(n)s min left"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:215
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/session.html:242
 msgid "Starting the model…"
 msgstr ""
 

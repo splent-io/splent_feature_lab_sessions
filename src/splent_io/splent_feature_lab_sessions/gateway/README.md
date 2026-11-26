@@ -18,6 +18,14 @@ gateway takes out of the query and of its log). The API needs the booking's
 API key (`sk-spark-<id>-...`), which opens no console. The portal answers
 where to and with what credential; neither reaches the client.
 
+One way in does not pass this gateway: with LAB_SESSIONS_VSCODE_TUNNELS on
+(off by default, a runtime setting), an owner may open their session in
+their desktop VS Code. The agent then runs a VS Code tunnel in the lab, as
+the owner, which their VS Code reaches through Microsoft's tunnel service
+once they sign in with GitHub. The agent stops it and takes it off their
+account when they close it, when the setting is turned off and when the
+session ends.
+
 ## The portal's machine
 
 Copy `nginx.conf` and `forwarded.conf` to `deploy/gateway/` and add `docker-compose.gateway.yml`

@@ -22,8 +22,13 @@ containers, labelled ``spark.session=<id>``:
   speed; thousands of small files would each wait for it), and then
   deleted, never before the archive is whole: a try that fails is made
   again later. Python environments (venv, conda) go in last, whole or not
-  at all, with the room the work leaves; the trash is not kept. A session that continues an earlier one starts with its
-  archive unpacked in its home.
+  at all, with the room the work leaves; the trash is not kept. A session
+  that continues an earlier one starts with its archive unpacked in its
+  home. When the portal allows it and the owner asks, the lab also runs
+  VS Code's tunnel (``code tunnel``, as the owner): their desktop VS Code
+  reaches it through Microsoft's tunnel service once they sign in with
+  GitHub. It keeps nothing in the home, and is stopped and unregistered
+  when they close it or the session ends.
   Its memory is the booking's for code (16 GB beside a model) and follows
   the booking when the portal changes it while the lab runs; what the lab
   uses, in RAM and on the GPU, goes with its report.
@@ -67,7 +72,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -108,6 +113,35 @@ SHARED_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 #: At most this many shared folders in a session.
 MAX_SHARED = 20
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+#: VS Code from the desktop: its command line, downloaded into the lab, and
+#: everything it keeps (the sign-in, the server, its extensions), under
+#: VSCODE_DIR: outside the home, so not kept with the session, and gone
+#: with the container.
+VSCODE_DIR = "/tmp/vscode"
+VSCODE_CLI = (
+    "https://code.visualstudio.com/sha/download?build=stable&os=cli-alpine-{arch}"
+)
+#: The tunnel's own process, found without finding the shell that looks.
+VSCODE_PROCESS = "[/]tmp/vscode/code tunnel --accept-server-license-terms"
+VSCODE_DEVICE = re.compile(
+    r"log into (https://github\.com/login/device)\S* and use code"
+    r" ([A-Z0-9]{4}-[A-Z0-9]{4})"
+)
+VSCODE_LINK = re.compile(r"https://vscode\.dev/tunnel/[\w./%~-]+")
+VSCODE_ENV = ("-e", f"VSCODE_CLI_DATA_DIR={VSCODE_DIR}/cli")
+#: What tells whether the tunnel runs, after the end of its log.
+VSCODE_LOOK = (
+    f"tail -c 20000 {VSCODE_DIR}/tunnel.log 2>/dev/null; echo; "
+    f'pgrep -f "{VSCODE_PROCESS}" >/dev/null && echo __running__'
+)
+#: What stops it and takes it off the owner's account.
+VSCODE_STOP = (
+    f"[ -x {VSCODE_DIR}/code ] || exit 0; "
+    f"{VSCODE_DIR}/code tunnel kill >/dev/null 2>&1; "
+    f'pkill -f "{VSCODE_PROCESS}"; '
+    f"{VSCODE_DIR}/code tunnel unregister >/dev/null 2>&1; "
+    f"rm -f {VSCODE_DIR}/tunnel.log; true"
+)
 PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
 
 
@@ -1330,6 +1364,48 @@ LAB_SETTINGS = {
 }
 
 
+def tunnel_name(sid):
+    """The name the tunnel of session ``sid`` takes in its owner's VS Code."""
+    return f"spark-{int(sid)}"
+
+
+def vscode_command(sid):
+    """The shell line that runs VS Code's tunnel in lab ``sid``, as its
+    owner: the command line is downloaded the first time, and all the tunnel
+    says goes to tunnel.log, which the agent reads."""
+    d = VSCODE_DIR
+    return (
+        f"mkdir -p {d} && exec > {d}/tunnel.log 2>&1; "
+        'case "$(uname -m)" in aarch64|arm64) a=arm64;; x86_64|amd64) a=x64;; '
+        '*) echo "error: VS Code has no build for $(uname -m)"; exit 1;; esac; '
+        f'[ -x {d}/code ] || curl -sSfL "{VSCODE_CLI.format(arch="$a")}"'
+        f" | tar -xz -C {d}"
+        ' || { echo "error: VS Code could not be downloaded"; exit 1; }; '
+        f"exec {d}/code tunnel --accept-server-license-terms"
+        f" --name {tunnel_name(sid)}"
+        f" --server-data-dir {d}/server --extensions-dir {d}/extensions"
+    )
+
+
+def tunnel_state(log_text, running):
+    """(state, detail) of a VS Code tunnel, from what it said and whether it
+    runs: "ready" with the link that opens it, "login" with the code its
+    owner gives GitHub, "starting", or "failed" with its last words."""
+    text = ANSI.sub("", log_text or "")
+    links = VSCODE_LINK.findall(text)
+    if running and links:
+        return "ready", links[-1]
+    if running:
+        found = VSCODE_DEVICE.findall(text)
+        return ("login", found[-1][1]) if found else ("starting", "")
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("*")
+    ]
+    return "failed", (lines[-1][:200] if lines else "VS Code stopped")
+
+
 def past_folder(user, sid):
     """Where the home of session ``sid`` is kept, in the owner's storage."""
     return os.path.join(STORAGE, user, PAST, f"session-{int(sid)}")
@@ -1663,6 +1739,11 @@ class Agent:
         self.downloading = set()
         #: What each code lab uses now (session id to its report's fields).
         self.memory = {}
+        #: VS Code: the ask each lab's tunnel was started for, the labs
+        #: looked at once since this agent started, and what to report.
+        self.vscode = {}
+        self.vscode_looked = set()
+        self.vscode_states = {}
         self.timings_file = os.path.join(ROOT, "start-times.json")
         try:
             with open(self.timings_file) as fh:
@@ -2000,6 +2081,12 @@ class Agent:
             log(f"spark-sessions: started {name}")
 
     def remove(self, name):
+        if name.endswith("-lab"):
+            # Off the owner's VS Code before the lab goes.
+            self.stop_vscode(name)
+            sid = int(name.split("-")[1][1:])
+            self.vscode.pop(sid, None)
+            self.vscode_states.pop(sid, None)
         docker("rm", "-f", name)
         self.started_at.pop(name, None)
         self.shown.pop(name, None)
@@ -2155,6 +2242,10 @@ class Agent:
         ):
             out["console"] = "ready"
         out.update(self.memory.get(sid, {}))
+        if sid in self.vscode_states:
+            # With the ask it is about: the portal takes it for that one only.
+            out["vscode"], out["vscode_detail"] = self.vscode_states[sid]
+            out["vscode_for"] = self.vscode.get(sid)
         if session.get("model"):
             name = f"spark-s{sid}-model"
             model = containers.get(name)
@@ -2283,7 +2374,70 @@ class Agent:
             self.watch_gpu(wanted, containers)
         except Exception as e:
             log(f"spark-sessions: GPU check: {type(e).__name__}: {e}")
+        try:
+            self.tend_vscode(wanted, containers)
+        except Exception as e:
+            log(f"spark-sessions: VS Code: {type(e).__name__}: {e}")
         return [self.report(s, containers) for s in wanted]
+
+    def look_vscode(self, name):
+        """(what the tunnel of lab ``name`` said, whether it runs)."""
+        _code, text = docker("exec", name, "sh", "-c", VSCODE_LOOK, timeout=20)
+        lines = text.rstrip("\n").splitlines()
+        running = bool(lines) and lines[-1] == "__running__"
+        return "\n".join(lines[:-1] if running else lines), running
+
+    def stop_vscode(self, name):
+        docker("exec", *VSCODE_ENV, name, "sh", "-c", VSCODE_STOP, timeout=40)
+
+    def tend_vscode(self, wanted, containers):
+        """Start, watch and stop each lab's VS Code tunnel as the portal says
+        (``vscode``: when its owner asked for it, None if they did not or the
+        portal does not allow it). A new ask starts it again."""
+        for session in wanted:
+            sid = int(session["id"])
+            name = f"spark-s{sid}-lab"
+            if not (containers.get(name) or (0, False))[1]:
+                continue
+            asked = session.get("vscode")
+            first_look = sid not in self.vscode_looked
+            self.vscode_looked.add(sid)
+            if not asked:
+                # Closed by its owner, or not allowed any more: stopped. A
+                # tunnel this agent did not start (it started again) too.
+                if sid in self.vscode or (first_look and self.look_vscode(name)[1]):
+                    self.stop_vscode(name)
+                    log(f"spark-sessions: closed the VS Code tunnel of session {sid}")
+                self.vscode.pop(sid, None)
+                self.vscode_states.pop(sid, None)
+                continue
+            said, running = self.look_vscode(name)
+            if sid not in self.vscode and running:
+                self.vscode[sid] = asked  # this agent started again
+            if self.vscode.get(sid) != asked:
+                if running:
+                    self.stop_vscode(name)
+                code, out = docker(
+                    "exec",
+                    "-d",
+                    *VSCODE_ENV,
+                    name,
+                    "sh",
+                    "-c",
+                    vscode_command(sid),
+                    timeout=20,
+                )
+                self.vscode[sid] = asked
+                if code == 0:
+                    log(f"spark-sessions: started the VS Code tunnel of session {sid}")
+                    self.vscode_states[sid] = ("starting", "")
+                else:
+                    self.vscode_states[sid] = (
+                        "failed",
+                        out.strip()[-200:] or "docker exec failed",
+                    )
+                continue
+            self.vscode_states[sid] = tunnel_state(said, running)
 
     def fit_memory(self, wanted, containers):
         """Give each code lab the memory its booking has now (the portal

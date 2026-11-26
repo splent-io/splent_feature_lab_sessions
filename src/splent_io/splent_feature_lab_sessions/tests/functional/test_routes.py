@@ -179,6 +179,8 @@ def test_what_the_agent_reports_is_what_the_session_page_shows(test_client):
         "eta": 95,
         "seen": True,
         "used_gb": None,
+        "vscode": "off",
+        "vscode_detail": "",
     }
 
     _ready(test_client, rid)
@@ -1466,3 +1468,118 @@ def test_the_technical_sheet_shows_the_images(test_client, spanish):
         assert "<code>nvcr.io/nvidia/pytorch:25.09-py3</code>" in html
         assert "vLLM para modelos recientes" in html
         assert render_template_string(page, n=2).strip() == ""
+
+
+# -- desktop VS Code --------------------------------------------------------
+
+
+@pytest.fixture
+def tunnels(test_app, monkeypatch):
+    monkeypatch.setitem(test_app.config, "LAB_SESSIONS_VSCODE_TUNNELS", True)
+
+
+def _vscode_payload(client, node=1):
+    return {s["id"]: s["vscode"] for s in _agent(client, node).get_json()["sessions"]}
+
+
+def _tell(client, rid, state, detail="", ask=None, node=1):
+    report = {"id": rid, "model": None, "console": "ready", "vscode": state}
+    report.update({"vscode_detail": detail, "vscode_for": ask})
+    return _agent(client, node, [report])
+
+
+def test_desktop_vs_code_is_off_unless_the_product_allows_it(test_client):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    _ready(test_client, rid, model=None)
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "Open in VS Code" not in html
+    assert test_client.post(f"/sessions/{rid}/vscode").status_code == 404
+    assert _vscode_payload(test_client) == {rid: None}
+    assert test_client.get(f"/sessions/{rid}/state").get_json()["vscode"] == "off"
+
+
+def test_a_session_opens_in_desktop_vs_code(test_client, tunnels):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    _ready(test_client, rid, model=None)
+    login(test_client, "ana@us.es", "test1234")
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "Open in VS Code" in html and f'action="/sessions/{rid}/vscode"' in html
+
+    out = test_client.post(f"/sessions/{rid}/vscode")
+    assert out.status_code == 302 and out.headers["Location"].endswith(
+        f"/sessions/{rid}#vscode"
+    )
+    ask = _vscode_payload(test_client)[rid]
+    assert isinstance(ask, int)
+
+    def state():
+        return test_client.get(f"/sessions/{rid}/state").get_json()
+
+    assert state()["vscode"] == "starting"
+    _tell(test_client, rid, "login", "AB12-CD34", ask)
+    assert (state()["vscode"], state()["vscode_detail"]) == ("login", "AB12-CD34")
+    link = f"https://vscode.dev/tunnel/spark-{rid}/home/ana"
+    _tell(test_client, rid, "ready", link, ask)
+    assert (state()["vscode"], state()["vscode_detail"]) == ("ready", link)
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert f'href="{link}"' in html and f"spark-{rid}" in html
+
+    # What the agent says of an earlier ask, or of no ask, is not taken.
+    _tell(test_client, rid, "failed", "old news", ask - 60)
+    assert state()["vscode"] == "ready"
+    # Nor a link or a code that is not one.
+    _tell(test_client, rid, "ready", "https://example.org/x", ask)
+    assert state()["vscode_detail"] == ""
+    _tell(test_client, rid, "login", "<script>", ask)
+    assert state()["vscode_detail"] == ""
+
+    test_client.post(f"/sessions/{rid}/vscode", data={"close": "1"})
+    assert _vscode_payload(test_client) == {rid: None}
+    _tell(test_client, rid, "ready", link, ask)
+    assert state()["vscode"] == "off"
+
+
+def test_turning_desktop_vs_code_off_closes_the_tunnels(
+    test_client, test_app, tunnels, monkeypatch
+):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    _ready(test_client, rid, model=None)
+    login(test_client, "ana@us.es", "test1234")
+    test_client.post(f"/sessions/{rid}/vscode")
+    assert _vscode_payload(test_client)[rid] is not None
+    monkeypatch.setitem(test_app.config, "LAB_SESSIONS_VSCODE_TUNNELS", False)
+    assert _vscode_payload(test_client) == {rid: None}
+    assert test_client.get(f"/sessions/{rid}/state").get_json()["vscode"] == "off"
+    # Closing is always possible; opening is not.
+    assert test_client.post(f"/sessions/{rid}/vscode").status_code == 404
+    assert (
+        test_client.post(f"/sessions/{rid}/vscode", data={"close": "1"}).status_code
+        == 302
+    )
+
+
+def test_nobody_opens_someone_elses_session_in_vs_code(test_client, tunnels):
+    ana = _user(test_client, "ana@us.es")
+    _user(test_client, "bea@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    login(test_client, "bea@us.es", "test1234")
+    assert test_client.post(f"/sessions/{rid}/vscode").status_code == 404
+    assert _vscode_payload(test_client) == {rid: None}
+
+
+def test_the_vs_code_card_reads_in_spanish(test_client, tunnels, spanish):
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    _ready(test_client, rid, model=None)
+    login(test_client, "ana@us.es", "test1234")
+    test_client.post(f"/sessions/{rid}/vscode")
+    ask = _vscode_payload(test_client)[rid]
+    _tell(test_client, rid, "login", "AB12-CD34", ask)
+    html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
+    assert "Abrir en VS Code" in html and "Cerrar VS Code" in html
+    assert '<a href="https://github.com/login/device"' in html
+    assert "AB12-CD34" in html

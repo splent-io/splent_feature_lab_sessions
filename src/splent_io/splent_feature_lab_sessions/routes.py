@@ -27,6 +27,8 @@ from splent_io.splent_feature_lab_sessions import lab_sessions_bp
 from splent_io.splent_feature_lab_sessions.services import (
     api_key,
     lab_key,
+    tunnel_name,
+    vscode_allowed,
     incidents,
     is_embedding,
     models_on,
@@ -124,6 +126,8 @@ def session(reservation_id):
                 base_url=request.host_url.rstrip("/") + "/v1",
                 vscode_url=f"{request.host_url.rstrip('/')}/console/{reservation.id}/"
                 f"?token={lab_key(reservation.id)}",
+                vscode_tunnels=vscode_allowed(),
+                tunnel=tunnel_name(reservation.id),
                 resumed=resumed_from(reservation.id),
                 shared=shared_folders(reservation),
                 local_models=models_on(reservation.node_list[0])
@@ -132,6 +136,30 @@ def session(reservation_id):
                 **_helpers(),
             )
         )
+    )
+
+
+@lab_sessions_bp.route("/sessions/<int:reservation_id>/vscode", methods=["POST"])
+@login_required
+def vscode(reservation_id):
+    """Open the session in its owner's desktop VS Code: the agent starts a
+    VS Code tunnel in the lab (again, if it was). With ``close``, close it:
+    the agent stops it and takes it off their account."""
+    from splent_io.splent_feature_reservations.forms import ActionForm
+
+    if not ActionForm().validate_on_submit():
+        abort(400)
+    reservation, on = _mine_on_now(reservation_id)
+    if not on:
+        abort(409)
+    if request.form.get("close"):
+        sessions.close_vscode(reservation)
+    elif vscode_allowed():
+        sessions.ask_vscode(reservation)
+    else:
+        abort(404)
+    return redirect(
+        url_for("lab_sessions.session", reservation_id=reservation.id) + "#vscode"
     )
 
 

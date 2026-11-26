@@ -1853,3 +1853,159 @@ def test_what_a_lab_uses_goes_with_its_report(agent, monkeypatch, tmp_path):
     report = bot.report(session, RUNNING)
     assert report["console"] == "ready"
     assert report["memory_used_mb"] == 3 * 1024 and report["gpu_memory_mb"] == 2048
+
+
+# -- VS Code ------------------------------------------------------------------
+
+BANNER = (
+    "*\n* Visual Studio Code Server\n*\n* By using the software, you agree to\n*\n"
+    "[2026-11-26 07:40:46] info Using GitHub for authentication, run `code tunnel"
+    " user login --provider <provider>` option to change this.\n"
+)
+DEVICE = (
+    "To grant access to the server, please log into"
+    " https://github.com/login/device and use code AB12-CD34\n"
+)
+LINK = "Open this link in your browser https://vscode.dev/tunnel/spark-7/home/ana\n"
+
+
+def test_what_a_vs_code_tunnel_says_is_read(agent):
+    assert agent.tunnel_state("", True) == ("starting", "")
+    assert agent.tunnel_state(BANNER, True) == ("starting", "")
+    assert agent.tunnel_state(BANNER + DEVICE, True) == ("login", "AB12-CD34")
+    assert agent.tunnel_state(BANNER + DEVICE + LINK, True) == (
+        "ready",
+        "https://vscode.dev/tunnel/spark-7/home/ana",
+    )
+    failed = BANNER + DEVICE + "[2026-11-26] error Timed out waiting for login\n"
+    assert agent.tunnel_state(failed, False) == (
+        "failed",
+        "[2026-11-26] error Timed out waiting for login",
+    )
+    assert agent.tunnel_state("", False) == ("failed", "VS Code stopped")
+
+
+def test_the_tunnel_keeps_nothing_in_the_home(agent):
+    line = agent.vscode_command(7)
+    assert "--name spark-7" in line and "--accept-server-license-terms" in line
+    assert "cli-alpine-$a" in line and "aarch64|arm64) a=arm64" in line
+    assert "/tmp/vscode/server" in line and "/tmp/vscode/extensions" in line
+    assert "$HOME" not in line and "/home" not in line
+    assert agent.VSCODE_ENV == ("-e", "VSCODE_CLI_DATA_DIR=/tmp/vscode/cli")
+
+
+class _Lab:
+    """docker, as far as a lab's VS Code goes: whether the tunnel runs and
+    what its log says, and every command given."""
+
+    def __init__(self, agent):
+        self.agent = agent
+        self.running, self.log, self.calls = False, "", []
+
+    def __call__(self, *args, timeout=60):
+        self.calls.append(args)
+        if args[0] == "exec" and "-d" in args:
+            self.running, self.log = True, BANNER
+            return 0, ""
+        if args[0] == "exec" and args[-1] == self.agent.VSCODE_LOOK:
+            return 0, self.log + "\n" + ("__running__\n" if self.running else "")
+        if args[0] == "exec" and args[-1] == self.agent.VSCODE_STOP:
+            self.running, self.log = False, ""
+            return 0, ""
+        return 0, ""
+
+    def started(self):
+        return [c for c in self.calls if c[0] == "exec" and "-d" in c]
+
+    def stopped(self):
+        return [c for c in self.calls if c[-1] == self.agent.VSCODE_STOP]
+
+
+def _vscode_bot(agent, monkeypatch, tmp_path):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    lab = _Lab(agent)
+    monkeypatch.setattr(agent, "docker", lab)
+    return bot, lab
+
+
+RUNNING = {"spark-s7-lab": (7, True)}
+
+
+def test_a_vs_code_tunnel_starts_when_asked_and_says_how_it_goes(
+    agent, monkeypatch, tmp_path
+):
+    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
+    session = _session(mode="code", model=None, vscode=1700000000)
+    bot.tend_vscode([session], RUNNING)
+    [start] = lab.started()
+    assert start[:4] == ("exec", "-d", "-e", "VSCODE_CLI_DATA_DIR=/tmp/vscode/cli")
+    assert start[4] == "spark-s7-lab" and "--name spark-7" in start[-1]
+    assert bot.vscode_states[7] == ("starting", "")
+
+    lab.log = BANNER + DEVICE
+    bot.tend_vscode([session], RUNNING)
+    assert bot.vscode_states[7] == ("login", "AB12-CD34")
+    out = bot.report(session, {})
+    assert out["vscode"] == "login" and out["vscode_detail"] == "AB12-CD34"
+    assert out["vscode_for"] == 1700000000
+
+    lab.log += LINK
+    bot.tend_vscode([session], RUNNING)
+    assert bot.vscode_states[7][0] == "ready"
+    assert len(lab.started()) == 1  # started once
+
+
+def test_a_closed_vs_code_tunnel_is_stopped_and_unregistered(
+    agent, monkeypatch, tmp_path
+):
+    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
+    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
+    bot.tend_vscode([_session(mode="code", model=None, vscode=None)], RUNNING)
+    assert len(lab.stopped()) == 1 and not lab.running
+    assert 7 not in bot.vscode_states and "vscode" not in bot.report(_session(), {})
+    assert "unregister" in agent.VSCODE_STOP and "tunnel kill" in agent.VSCODE_STOP
+
+
+def test_asking_again_starts_the_tunnel_again(agent, monkeypatch, tmp_path):
+    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
+    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
+    lab.running = False
+    lab.log = BANNER + "error Timed out waiting for login\n"
+    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
+    assert bot.vscode_states[7][0] == "failed"
+    bot.tend_vscode([_session(mode="code", model=None, vscode=2)], RUNNING)
+    assert len(lab.started()) == 2 and bot.vscode_states[7] == ("starting", "")
+
+
+def test_an_agent_that_started_again_keeps_or_closes_what_runs(
+    agent, monkeypatch, tmp_path
+):
+    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
+    lab.running, lab.log = True, BANNER + DEVICE
+    bot.tend_vscode([_session(mode="code", model=None, vscode=5)], RUNNING)
+    assert lab.started() == [] and bot.vscode_states[7] == ("login", "AB12-CD34")
+
+    other, lab2 = _vscode_bot(agent, monkeypatch, tmp_path)
+    lab2.running = True
+    other.tend_vscode([_session(mode="code", model=None, vscode=None)], RUNNING)
+    assert len(lab2.stopped()) == 1
+    # Looked at once: no more looks while nothing is asked.
+    other.tend_vscode([_session(mode="code", model=None, vscode=None)], RUNNING)
+    assert len(lab2.calls) == 2
+
+
+def test_a_lab_that_goes_takes_its_tunnel_off_first(agent, monkeypatch, tmp_path):
+    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
+    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], RUNNING)
+    bot.remove("spark-s7-lab")
+    stop = next(i for i, c in enumerate(lab.calls) if c[-1] == agent.VSCODE_STOP)
+    rm = next(i for i, c in enumerate(lab.calls) if c[:2] == ("rm", "-f"))
+    assert stop < rm and 7 not in bot.vscode
+    bot.remove("spark-s7-model")
+    assert len(lab.stopped()) == 1
+
+
+def test_no_lab_no_tunnel(agent, monkeypatch, tmp_path):
+    bot, lab = _vscode_bot(agent, monkeypatch, tmp_path)
+    bot.tend_vscode([_session(mode="code", model=None, vscode=1)], {})
+    assert lab.calls == []
