@@ -1478,6 +1478,19 @@ def tunnels(test_app, monkeypatch):
     monkeypatch.setitem(test_app.config, "LAB_SESSIONS_VSCODE_TUNNELS", True)
 
 
+@pytest.fixture
+def no_tunnels(test_app, monkeypatch):
+    """Off, whatever the product that runs the tests decides."""
+    monkeypatch.setitem(test_app.config, "LAB_SESSIONS_VSCODE_TUNNELS", False)
+
+
+@pytest.fixture
+def english(test_app, monkeypatch):
+    """The pages in the framework's default language, also when the product
+    that runs the tests has another one."""
+    monkeypatch.setitem(test_app.config, "BABEL_DEFAULT_LOCALE", "en")
+
+
 def _vscode_payload(client, node=1):
     return {s["id"]: s["vscode"] for s in _agent(client, node).get_json()["sessions"]}
 
@@ -1488,19 +1501,19 @@ def _tell(client, rid, state, detail="", ask=None, node=1):
     return _agent(client, node, [report])
 
 
-def test_desktop_vs_code_is_off_unless_the_product_allows_it(test_client):
+def test_desktop_vs_code_is_off_unless_the_product_allows_it(test_client, no_tunnels):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana, mode="code")
     _ready(test_client, rid, model=None)
     login(test_client, "ana@us.es", "test1234")
     html = test_client.get(f"/sessions/{rid}").get_data(as_text=True)
-    assert "Open in VS Code" not in html
+    assert f'action="/sessions/{rid}/vscode"' not in html
     assert test_client.post(f"/sessions/{rid}/vscode").status_code == 404
     assert _vscode_payload(test_client) == {rid: None}
     assert test_client.get(f"/sessions/{rid}/state").get_json()["vscode"] == "off"
 
 
-def test_a_session_opens_in_desktop_vs_code(test_client, tunnels):
+def test_a_session_opens_in_desktop_vs_code(test_client, tunnels, english):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana, mode="code")
     _ready(test_client, rid, model=None)
