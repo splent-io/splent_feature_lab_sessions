@@ -21,7 +21,8 @@ containers, labelled ``spark.session=<id>``:
   archive, home.tar (one file written in one go runs at the network's
   speed; thousands of small files would each wait for it), and then
   deleted, never before the archive is whole: a try that fails is made
-  again later. A session that continues an earlier one starts with its
+  again later. Python environments (venv, conda) go in last, whole or not
+  at all, with the room the work leaves; the trash is not kept. A session that continues an earlier one starts with its
   archive unpacked in its home.
   Its memory is the booking's for code (16 GB beside a model) and follows
   the booking when the portal changes it while the lab runs; what the lab
@@ -66,7 +67,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -90,6 +91,8 @@ COMPILE_CACHES = (
 NOT_SAVED = {".cache", "__pycache__", ".ipynb_checkpoints", ".triton", ".nv"}
 #: The top of the home: the links the session makes again.
 NOT_SAVED_TOP = {"storage", "models-readonly", "models", "groups"}
+#: Folders of the home, by path, not worth keeping: what was thrown away.
+NOT_SAVED_PATHS = {".local/share/Trash"}
 #: The archive a home is kept as, in its session's folder in storage.
 ARCHIVE = "home.tar"
 #: A home that could not be kept is never deleted: its files stay on the
@@ -1332,59 +1335,103 @@ def past_folder(user, sid):
     return os.path.join(STORAGE, user, PAST, f"session-{int(sid)}")
 
 
+def is_environment(path):
+    """Whether the folder ``path`` is a Python environment (a venv or a
+    conda one): thousands of files that can be installed again."""
+    return os.path.isfile(os.path.join(path, "pyvenv.cfg")) or os.path.isdir(
+        os.path.join(path, "conda-meta")
+    )
+
+
+def home_entries(src, below=".", environments=True):
+    """What may be kept of the home ``src`` (of its folder ``below``), in
+    order, as (kind, path, relative path): "dir", "link" and "file". Leaves
+    out caches, the session's own links and the trash. With
+    ``environments``, a Python environment is one "env" entry, not gone into."""
+    for here, dirs, files in os.walk(os.path.join(src, below)):
+        rel_dir = os.path.normpath(os.path.relpath(here, src))
+        top = rel_dir == "."
+        keep = []
+        for d in sorted(dirs):
+            path = os.path.join(here, d)
+            rel = os.path.normpath(os.path.join(rel_dir, d))
+            if d in NOT_SAVED or (top and d in NOT_SAVED_TOP) or rel in NOT_SAVED_PATHS:
+                continue
+            if os.path.islink(path):
+                files.append(d)
+                continue
+            if environments and is_environment(path):
+                yield "env", path, rel
+                continue
+            keep.append(d)
+            yield "dir", path, rel
+        dirs[:] = keep
+        for f in sorted(files):
+            if top and f in NOT_SAVED_TOP:
+                continue
+            path = os.path.join(here, f)
+            rel = os.path.normpath(os.path.join(rel_dir, f))
+            if os.path.islink(path):
+                yield "link", path, rel
+            elif os.path.isfile(path):
+                yield "file", path, rel
+
+
+def _size(path):
+    try:
+        return os.lstat(path).st_size
+    except OSError:
+        return 0
+
+
 def pack_home(src, dst, max_bytes, max_file):
     """Keep the home ``src`` as one archive, ``dst``/home.tar (run as the
-    owner). Skips caches and the session's own links, files over
+    owner). Skips caches, the session's own links and the trash, files over
     ``max_file`` and whatever would go past ``max_bytes``, and a file that
-    cannot be opened. The archive is written as home.tar.part and takes its
-    name only once it is whole; anything else that goes wrong stops it (and
-    the try is made again). Returns (bytes kept, [relative paths skipped])."""
-    kept, skipped = 0, []
+    cannot be opened. Python environments go in last, each whole or not at
+    all (half an environment does not work): the work comes first. The
+    archive is written as home.tar.part and takes its name only once it is
+    whole; anything else that goes wrong stops it (and the try is made
+    again). Returns (bytes kept, [relative paths skipped])."""
+    kept, skipped, environments = 0, [], []
     os.makedirs(dst, exist_ok=True)
     final = os.path.join(dst, ARCHIVE)
     part = final + ".part"
+
+    def add(tar, kind, path, rel):
+        nonlocal kept
+        if kind != "file":
+            tar.add(path, rel, recursive=False)
+            return
+        try:
+            fh = open(path, "rb")
+        except OSError:
+            skipped.append(rel)
+            return
+        with fh:
+            info = tar.gettarinfo(arcname=rel, fileobj=fh)
+            if info.size > max_file or kept + info.size > max_bytes:
+                skipped.append(rel)
+                return
+            tar.addfile(info, fh)
+            kept += info.size
+
     try:
         with tarfile.open(part, "w", format=tarfile.PAX_FORMAT) as tar:
-            for here, dirs, files in os.walk(src):
-                rel_dir = os.path.relpath(here, src)
-                top = rel_dir == "."
-                keep = []
-                for d in sorted(dirs):
-                    path = os.path.join(here, d)
-                    if d in NOT_SAVED or (top and d in NOT_SAVED_TOP):
-                        continue
-                    if os.path.islink(path):
-                        files.append(d)
-                        continue
-                    keep.append(d)
-                    tar.add(
-                        path,
-                        os.path.normpath(os.path.join(rel_dir, d)),
-                        recursive=False,
-                    )
-                dirs[:] = keep
-                for f in sorted(files):
-                    if top and f in NOT_SAVED_TOP:
-                        continue
-                    path = os.path.join(here, f)
-                    rel = os.path.normpath(os.path.join(rel_dir, f))
-                    if os.path.islink(path):
-                        tar.add(path, rel, recursive=False)
-                        continue
-                    if not os.path.isfile(path):
-                        continue
-                    try:
-                        fh = open(path, "rb")
-                    except OSError:
-                        skipped.append(rel)
-                        continue
-                    with fh:
-                        info = tar.gettarinfo(arcname=rel, fileobj=fh)
-                        if info.size > max_file or kept + info.size > max_bytes:
-                            skipped.append(rel)
-                            continue
-                        tar.addfile(info, fh)
-                        kept += info.size
+            for kind, path, rel in home_entries(src):
+                if kind == "env":
+                    environments.append((path, rel))
+                else:
+                    add(tar, kind, path, rel)
+            for path, rel in environments:
+                inside = list(home_entries(src, rel, environments=False))
+                sizes = [_size(p) for k, p, _r in inside if k == "file"]
+                if max(sizes, default=0) > max_file or kept + sum(sizes) > max_bytes:
+                    skipped.append(f"{rel}/ (a Python environment: install it again)")
+                    continue
+                tar.add(path, rel, recursive=False)
+                for kind, p, r in inside:
+                    add(tar, kind, p, r)
     except BaseException:
         # Half an archive is of no use and takes room in the owner's storage.
         try:

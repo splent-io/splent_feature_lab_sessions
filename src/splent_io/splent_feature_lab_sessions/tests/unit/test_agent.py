@@ -311,6 +311,71 @@ def test_the_archive_is_there_only_when_it_is_whole(agent, tmp_path, monkeypatch
     assert "b" in seen and list(dst.iterdir()) == []
 
 
+def test_the_trash_is_not_kept(agent, tmp_path):
+    home, dst = tmp_path / "home", tmp_path / "kept"
+    (home / ".local" / "share" / "Trash" / "files").mkdir(parents=True)
+    (home / ".local" / "share" / "Trash" / "files" / "old.ipynb").write_text("{}")
+    (home / ".local" / "lib").mkdir(parents=True)
+    (home / ".local" / "lib" / "pkg.py").write_text("x")
+    (home / "work" / "Trash").mkdir(parents=True)
+    (home / "work" / "Trash" / "mine.txt").write_text("x")
+    kept, skipped = agent.pack_home(str(home), str(dst), 10_000, 1000)
+    out = _unpacked(dst, tmp_path / "out")
+    assert not (out / ".local" / "share" / "Trash").exists()
+    assert (out / ".local" / "lib" / "pkg.py").exists()
+    assert (out / "work" / "Trash" / "mine.txt").exists()
+    assert skipped == []
+
+
+def _environment(folder, files, size, conda=False):
+    folder.mkdir(parents=True)
+    if conda:
+        (folder / "conda-meta").mkdir()
+    else:
+        (folder / "pyvenv.cfg").write_text("home = /usr/bin")
+    (folder / "lib").mkdir()
+    for i in range(files):
+        (folder / "lib" / f"m{i}.py").write_bytes(b"x" * size)
+
+
+def test_the_work_goes_in_before_a_python_environment(agent, tmp_path):
+    home = tmp_path / "home"
+    _environment(home / "proj" / "a_venv", 5, 100)
+    (home / "proj" / "z_results.csv").write_bytes(b"r" * 300)
+    # Room for the work and not for the environment, which sorts first.
+    kept, skipped = agent.pack_home(str(home), str(tmp_path / "kept"), 500, 1000)
+    out = _unpacked(tmp_path / "kept", tmp_path / "out")
+    assert (out / "proj" / "z_results.csv").read_bytes() == b"r" * 300
+    assert not (out / "proj" / "a_venv").exists()
+    assert kept == 300
+    assert skipped == ["proj/a_venv/ (a Python environment: install it again)"]
+
+
+def test_a_python_environment_with_room_is_kept_whole(agent, tmp_path):
+    home = tmp_path / "home"
+    _environment(home / "venv", 5, 100)
+    _environment(home / "envs" / "data", 2, 10, conda=True)
+    (home / "notes.ipynb").write_text("{}")
+    kept, skipped = agent.pack_home(str(home), str(tmp_path / "kept"), 10_000, 1000)
+    out = _unpacked(tmp_path / "kept", tmp_path / "out")
+    assert sorted(p.name for p in (out / "venv" / "lib").iterdir()) == [
+        f"m{i}.py" for i in range(5)
+    ]
+    assert (out / "venv" / "pyvenv.cfg").exists()
+    assert (out / "envs" / "data" / "conda-meta").is_dir()
+    assert skipped == []
+
+
+def test_a_python_environment_with_a_file_too_big_is_left_out_whole(agent, tmp_path):
+    home = tmp_path / "home"
+    _environment(home / "venv", 3, 100)
+    (home / "venv" / "lib" / "huge.so").write_bytes(b"x" * 2000)
+    kept, skipped = agent.pack_home(str(home), str(tmp_path / "kept"), 10_000, 1000)
+    out = _unpacked(tmp_path / "kept", tmp_path / "out")
+    assert not (out / "venv").exists() and kept == 0
+    assert skipped == ["venv/ (a Python environment: install it again)"]
+
+
 def test_a_continued_session_brings_back_its_files_once(agent):
     script = agent.lab_script(_session(restore="session-4"))
     assert (
