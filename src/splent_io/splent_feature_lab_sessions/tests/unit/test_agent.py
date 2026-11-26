@@ -3,6 +3,7 @@
 import json
 import importlib.util
 import os
+import tarfile
 import time
 from pathlib import Path
 
@@ -228,9 +229,15 @@ def test_only_complete_downloads_count_as_cached(agent, tmp_path):
     assert agent.cached_models(str(tmp_path / "missing")) == []
 
 
+def _unpacked(dst, into):
+    with tarfile.open(dst / "home.tar") as tar:
+        tar.extractall(into, filter="tar")
+    return into
+
+
 def test_the_home_is_kept_without_caches_links_or_big_files(agent, tmp_path):
     home, dst = tmp_path / "home", tmp_path / "kept"
-    (home / "work").mkdir(parents=True)
+    (home / "work" / "empty").mkdir(parents=True)
     (home / "work" / "notes.ipynb").write_text("{}")
     (home / "work" / "big.bin").write_bytes(b"x" * 300)
     (home / ".cache" / "pip").mkdir(parents=True)
@@ -239,64 +246,16 @@ def test_the_home_is_kept_without_caches_links_or_big_files(agent, tmp_path):
     (home / "storage").symlink_to("/lab/storage")
     (home / "models-readonly").symlink_to("/lab/models")
     (home / "work" / "link").symlink_to("notes.ipynb")
-    copied, skipped = agent.copy_home(str(home), str(dst), 10_000, 200)
-    assert (dst / "work" / "notes.ipynb").read_text() == "{}"
-    assert (dst / "work" / "link").is_symlink()
-    assert not (dst / ".cache").exists()
-    assert not (dst / "work" / ".ipynb_checkpoints").exists()
-    assert not (dst / "storage").exists() and not (dst / "models-readonly").exists()
-    assert skipped == ["work/big.bin"] and copied == 2
-
-
-@pytest.mark.parametrize("threads", [1, 4])
-def test_the_home_is_kept_the_same_many_files_at_a_time(agent, tmp_path, threads):
-    home, dst = tmp_path / "home", tmp_path / "kept"
-    for d in range(5):
-        (home / f"d{d}").mkdir(parents=True)
-        for f in range(20):
-            (home / f"d{d}" / f"f{f}").write_bytes(b"x" * 10)
-    (home / "d0" / "big.bin").write_bytes(b"x" * 300)
-    copied, skipped = agent.copy_home(str(home), str(dst), 10_000, 200, threads)
-    assert copied == 1000 and skipped == ["d0/big.bin"]
-    assert sorted(p.name for p in (dst / "d4").iterdir()) == sorted(
-        f"f{f}" for f in range(20)
-    )
-
-
-def test_a_copy_that_stopped_goes_on_from_where_it_was(agent, tmp_path, monkeypatch):
-    home, dst = tmp_path / "home", tmp_path / "kept"
-    home.mkdir()
-    for name in ("a", "b", "c"):
-        (home / name).write_bytes(name.encode() * 100)
-    agent.copy_home(str(home), str(dst), 10_000, 1000)
-    # The last try was cut while writing c: a shorter file, and a newer one.
-    (dst / "c").write_bytes(b"c" * 40)
-    copies = []
-    real = agent.shutil.copy2
-    monkeypatch.setattr(
-        agent.shutil, "copy2", lambda s, d: (copies.append(os.path.basename(s)), real(s, d))
-    )
-    copied, skipped = agent.copy_home(str(home), str(dst), 10_000, 1000, 2)
-    assert copies == ["c"] and copied == 300 and skipped == []
-    assert (dst / "c").read_bytes() == b"c" * 100
-
-
-def test_a_file_that_cannot_be_written_is_listed_not_counted(agent, tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    for name in ("a", "b"):
-        (home / name).write_bytes(b"x" * 100)
-    real = agent.shutil.copy2
-
-    def quota(s, d):
-        if s.endswith("b"):
-            raise OSError(122, "Disk quota exceeded")
-        return real(s, d)
-
-    monkeypatch.setattr(agent.shutil, "copy2", quota)
-    copied, skipped = agent.copy_home(str(home), str(tmp_path / "kept"), 10_000, 1000, 3)
-    assert copied == 100 and skipped == ["b"]
-    assert not (tmp_path / "kept" / "b").exists()
+    kept, skipped = agent.pack_home(str(home), str(dst), 10_000, 200)
+    assert sorted(p.name for p in dst.iterdir()) == ["home.tar"]
+    out = _unpacked(dst, tmp_path / "out")
+    assert (out / "work" / "notes.ipynb").read_text() == "{}"
+    assert (out / "work" / "link").is_symlink()
+    assert (out / "work" / "empty").is_dir()
+    assert not (out / ".cache").exists()
+    assert not (out / "work" / ".ipynb_checkpoints").exists()
+    assert not (out / "storage").exists() and not (out / "models-readonly").exists()
+    assert skipped == ["work/big.bin"] and kept == 2
 
 
 def test_what_goes_past_the_cap_is_listed(agent, tmp_path):
@@ -304,20 +263,69 @@ def test_what_goes_past_the_cap_is_listed(agent, tmp_path):
     home.mkdir()
     for name in ("a", "b", "c"):
         (home / name).write_bytes(b"x" * 100)
-    copied, skipped = agent.copy_home(str(home), str(tmp_path / "kept"), 250, 1000)
-    assert copied == 200 and skipped == ["c"]
+    kept, skipped = agent.pack_home(str(home), str(tmp_path / "kept"), 250, 1000)
+    assert kept == 200 and skipped == ["c"]
     note = agent.saved_note({"id": 4, "what": "JupyterLab"}, skipped, 2, 10)
-    assert "session 4" in note and "  c" in note
+    assert "session 4" in note and "  c" in note and "tar -xf home.tar" in note
+
+
+def test_a_file_that_cannot_be_opened_is_listed(agent, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("a", "b"):
+        (home / name).write_bytes(b"x" * 100)
+    real = open
+
+    def locked(path, *a, **k):
+        if str(path).endswith("/b"):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", locked)
+    kept, skipped = agent.pack_home(str(home), str(tmp_path / "kept"), 10_000, 1000)
+    monkeypatch.undo()
+    assert kept == 100 and skipped == ["b"]
+    assert [
+        p.name for p in _unpacked(tmp_path / "kept", tmp_path / "out").iterdir()
+    ] == ["a"]
+
+
+def test_the_archive_is_there_only_when_it_is_whole(agent, tmp_path, monkeypatch):
+    home, dst = tmp_path / "home", tmp_path / "kept"
+    home.mkdir()
+    for name in ("a", "b"):
+        (home / name).write_bytes(b"x" * 100)
+    real = agent.tarfile.TarFile.addfile
+    seen = []
+
+    def broken(self, info, fileobj=None):
+        seen.append(info.name)
+        assert (dst / "home.tar.part").exists() and not (dst / "home.tar").exists()
+        if info.name == "b":
+            raise OSError(5, "Input/output error")
+        return real(self, info, fileobj)
+
+    monkeypatch.setattr(agent.tarfile.TarFile, "addfile", broken)
+    with pytest.raises(OSError):
+        agent.pack_home(str(home), str(dst), 10_000, 1000)
+    assert "b" in seen and list(dst.iterdir()) == []
 
 
 def test_a_continued_session_brings_back_its_files_once(agent):
     script = agent.lab_script(_session(restore="session-4"))
+    assert (
+        'tar -xf "/lab/storage/past-sessions/session-4/home.tar" -C "$HOME"' in script
+    )
+    # A session kept as a folder, before the archive, is still copied.
     assert "/lab/storage/past-sessions/session-4/." in script
     assert ".spark-restored" in script
-    assert script.index("cp -a") < script.index("jupyter lab")
+    assert script.index("tar -xf") < script.index("jupyter lab")
     # Only a well-formed name reaches the shell.
-    assert "cp -a" not in agent.lab_script(_session(restore="x; rm -rf /"))
-    assert "cp -a" not in agent.lab_script(_session())
+    for script in (
+        agent.lab_script(_session(restore="x; rm -rf /")),
+        agent.lab_script(_session()),
+    ):
+        assert "tar -xf" not in script and "cp -a" not in script
 
 
 def _started(agent, monkeypatch, tmp_path, name, env=None):
@@ -936,7 +944,10 @@ def test_a_home_that_could_not_be_kept_stays_and_is_tried_again(
     monkeypatch.setattr(
         bot,
         "as_owner",
-        lambda *a, **k: (False, "Traceback (most recent call last):\nOSError: [Errno 5] Input/output error\n"),
+        lambda *a, **k: (
+            False,
+            "Traceback (most recent call last):\nOSError: [Errno 5] Input/output error\n",
+        ),
     )
     bot.saving.add(9)
     bot.save_then_delete(9, str(folder))
@@ -945,7 +956,9 @@ def test_a_home_that_could_not_be_kept_stays_and_is_tried_again(
     assert 9 not in bot.saving
     p = bot.problems[0]
     assert p["kind"] == "save" and p["id"] == 9
-    assert "Input/output error" in p["summary"] and "stay on the machine" in p["summary"]
+    assert (
+        "Input/output error" in p["summary"] and "stay on the machine" in p["summary"]
+    )
     assert "try 2 of 3 in 30 min" in p["summary"]
     # tidy leaves it alone until the next try is due.
     started = []
@@ -1001,7 +1014,7 @@ def test_a_home_is_kept_once_a_later_try_works(agent, monkeypatch, tmp_path):
     assert not folder.exists()
     assert bot.saved == [{"id": 9, "folder": "past-sessions/session-9"}]
     args, kwargs = calls[-1]
-    assert args[1] == "save" and args[-1] == bot.save_threads
+    assert args[1] == "save" and len(args) == 7
     assert kwargs["timeout"] == bot.save_hours * 3600
 
 
@@ -1236,7 +1249,6 @@ def test_a_busy_gpu_with_a_code_session_is_its_business(agent, monkeypatch, tmp_
 
 
 def test_who_runs_says_the_user_and_the_command(agent):
-    import os
     import pwd
 
     try:

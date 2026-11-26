@@ -17,10 +17,12 @@ containers, labelled ``spark.session=<id>``:
   ``/console/<id>/``. ~/storage is the owner's folder in /warehouse/home (it
   stays), ~/models-readonly the shared cache; the rest of the home lives
   in /var/lib/spark-sessions/<id>. When the session is over that home is
-  copied, as the owner, to ~/storage/past-sessions/session-<id> and then
-  deleted (never before it was copied: a copy that fails is tried again,
-  from where it stopped); a session that continues an earlier one starts
-  with its copy.
+  kept, as the owner, in ~/storage/past-sessions/session-<id> as one
+  archive, home.tar (one file written in one go runs at the network's
+  speed; thousands of small files would each wait for it), and then
+  deleted, never before the archive is whole: a try that fails is made
+  again later. A session that continues an earlier one starts with its
+  archive unpacked in its home.
   Its memory is the booking's for code (16 GB beside a model) and follows
   the booking when the portal changes it while the lab runs; what the lab
   uses, in RAM and on the GPU, goes with its report.
@@ -42,9 +44,8 @@ Europe/Madrid: the clock the containers show), SPARK_SESSIONS_SHARED_ROOTS
 portal asks to share is mounted read only in ~/groups only if it is an
 existing folder under one of them; empty, nothing is),
 SPARK_SESSIONS_SAVE_GB and SPARK_SESSIONS_SAVE_FILE_GB (how much of a home
-is kept, default 10 and 2), SPARK_SESSIONS_SAVE_HOURS (how long one try to
-keep it may take, default 6) and SPARK_SESSIONS_SAVE_THREADS (files copied
-at a time, default 8). Secrets reach the
+is kept, default 10 and 2) and SPARK_SESSIONS_SAVE_HOURS (how long one try
+to keep it may take, default 2). Secrets reach the
 containers through 0600 env files, never through the command line.
 """
 
@@ -57,16 +58,15 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import traceback
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from stat import S_ISREG
 
-VERSION = "1.15.1"
+VERSION = "1.16.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -90,9 +90,11 @@ COMPILE_CACHES = (
 NOT_SAVED = {".cache", "__pycache__", ".ipynb_checkpoints", ".triton", ".nv"}
 #: The top of the home: the links the session makes again.
 NOT_SAVED_TOP = {"storage", "models-readonly", "models", "groups"}
+#: The archive a home is kept as, in its session's folder in storage.
+ARCHIVE = "home.tar"
 #: A home that could not be kept is never deleted: its files stay on the
-#: machine and it is tried again (from where the last try stopped) after
-#: SAVE_RETRY seconds times the tries so far; after SAVE_TRIES tries its
+#: machine and it is tried again after SAVE_RETRY seconds times the tries
+#: so far; after SAVE_TRIES tries its
 #: folder is set aside as <id>.unsaved for the admin. The tries so far, and
 #: when the next one may start, are kept in SAVE_STATE in the folder.
 SAVE_TRIES = 3
@@ -1330,93 +1332,68 @@ def past_folder(user, sid):
     return os.path.join(STORAGE, user, PAST, f"session-{int(sid)}")
 
 
-def already_kept(path, target):
-    """Whether ``target`` is already a whole copy of the file ``path``, left
-    by an earlier try that did not finish: a file of the same size and time
-    (the time is set once the content is all there)."""
-    try:
-        a, b = os.stat(path), os.lstat(target)
-    except OSError:
-        return False
-    return (
-        S_ISREG(b.st_mode)
-        and a.st_size == b.st_size
-        and abs(a.st_mtime - b.st_mtime) < 1
-    )
-
-
-def copy_home(src, dst, max_bytes, max_file, threads=1):
-    """Copy the home ``src`` to ``dst`` (run as the owner). Skips caches and
-    the session's own links, files over ``max_file`` and whatever would go
-    past ``max_bytes``; a file that cannot be written (the quota) is skipped
-    too. Files are copied ``threads`` at a time (over the network storage a
-    small file is mostly waiting), and one already there whole from an
-    earlier try is not copied again. Returns (bytes copied, [relative paths
-    skipped])."""
-    copied, failed, skipped = 0, 0, []
-    lock = threading.Lock()
-    workers = max(int(threads), 1)
-    slots = threading.BoundedSemaphore(workers * 4)
-
-    def one(path, target, rel, size):
-        nonlocal failed
-        try:
-            if not already_kept(path, target):
-                shutil.copy2(path, target)
-        except Exception:
-            with lock:
-                skipped.append(rel)
-                failed += size
-            try:
-                os.remove(target)
-            except OSError:
-                pass
-        finally:
-            slots.release()
-
+def pack_home(src, dst, max_bytes, max_file):
+    """Keep the home ``src`` as one archive, ``dst``/home.tar (run as the
+    owner). Skips caches and the session's own links, files over
+    ``max_file`` and whatever would go past ``max_bytes``, and a file that
+    cannot be opened. The archive is written as home.tar.part and takes its
+    name only once it is whole; anything else that goes wrong stops it (and
+    the try is made again). Returns (bytes kept, [relative paths skipped])."""
+    kept, skipped = 0, []
     os.makedirs(dst, exist_ok=True)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for here, dirs, files in os.walk(src):
-            rel_dir = os.path.relpath(here, src)
-            top = rel_dir == "."
-            keep = []
-            for d in sorted(dirs):
-                path = os.path.join(here, d)
-                if d in NOT_SAVED or (top and d in NOT_SAVED_TOP):
-                    continue
-                if os.path.islink(path):
-                    files.append(d)
-                    continue
-                keep.append(d)
-                os.makedirs(os.path.join(dst, rel_dir, d), exist_ok=True)
-            dirs[:] = keep
-            for f in sorted(files):
-                if top and f in NOT_SAVED_TOP:
-                    continue
-                path = os.path.join(here, f)
-                rel = os.path.normpath(os.path.join(rel_dir, f))
-                target = os.path.join(dst, rel)
-                try:
+    final = os.path.join(dst, ARCHIVE)
+    part = final + ".part"
+    try:
+        with tarfile.open(part, "w", format=tarfile.PAX_FORMAT) as tar:
+            for here, dirs, files in os.walk(src):
+                rel_dir = os.path.relpath(here, src)
+                top = rel_dir == "."
+                keep = []
+                for d in sorted(dirs):
+                    path = os.path.join(here, d)
+                    if d in NOT_SAVED or (top and d in NOT_SAVED_TOP):
+                        continue
                     if os.path.islink(path):
-                        if os.path.lexists(target):
-                            os.remove(target)
-                        os.symlink(os.readlink(path), target)
+                        files.append(d)
+                        continue
+                    keep.append(d)
+                    tar.add(
+                        path,
+                        os.path.normpath(os.path.join(rel_dir, d)),
+                        recursive=False,
+                    )
+                dirs[:] = keep
+                for f in sorted(files):
+                    if top and f in NOT_SAVED_TOP:
+                        continue
+                    path = os.path.join(here, f)
+                    rel = os.path.normpath(os.path.join(rel_dir, f))
+                    if os.path.islink(path):
+                        tar.add(path, rel, recursive=False)
                         continue
                     if not os.path.isfile(path):
                         continue
-                    size = os.path.getsize(path)
-                except OSError:
-                    with lock:
+                    try:
+                        fh = open(path, "rb")
+                    except OSError:
                         skipped.append(rel)
-                    continue
-                if size > max_file or copied + size > max_bytes:
-                    with lock:
-                        skipped.append(rel)
-                    continue
-                copied += size
-                slots.acquire()
-                pool.submit(one, path, target, rel, size)
-    return copied - failed, sorted(skipped)
+                        continue
+                    with fh:
+                        info = tar.gettarinfo(arcname=rel, fileobj=fh)
+                        if info.size > max_file or kept + info.size > max_bytes:
+                            skipped.append(rel)
+                            continue
+                        tar.addfile(info, fh)
+                        kept += info.size
+    except BaseException:
+        # Half an archive is of no use and takes room in the owner's storage.
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+    os.replace(part, final)
+    return kept, skipped
 
 
 def save_after(folder):
@@ -1431,15 +1408,16 @@ def save_after(folder):
 def saved_note(session, skipped, max_file_gb, max_gb):
     lines = [
         f"Files of session {session.get('id')} ({session.get('what', '')}),",
-        "kept when it ended. «Continue» on the portal's Sessions page starts",
-        "a new session with them in its home. This folder is yours: delete",
-        "it whenever you like.",
+        f"kept in {ARCHIVE} when it ended. «Continue» on the portal's Sessions",
+        "page starts a new session with them in its home. To open them",
+        f"yourself: tar -xf {ARCHIVE}. This folder is yours: delete it",
+        "whenever you like.",
     ]
     if skipped:
         lines += [
             "",
             f"Not kept (over {max_file_gb:g} GB each, over {max_gb:g} GB in all,",
-            "or no room left in your storage):",
+            "or not readable):",
         ] + [f"  {p}" for p in skipped[:200]]
     return "\n".join(lines) + "\n"
 
@@ -1487,10 +1465,14 @@ def lab_script(session, shared=()):
         # the owner (root cannot read storage). Small homes, so before the
         # lab starts; the session shows "starting" meanwhile.
         past = f"/lab/storage/{PAST}/{restore}"
+        # Kept as one archive since 1.16.0; a folder kept before is copied.
         lines.append(
-            f'if [ ! -e "$HOME/.spark-restored" ] && [ -d "{past}" ]; then'
+            'if [ ! -e "$HOME/.spark-restored" ]; then'
+            f' if [ -f "{past}/{ARCHIVE}" ]; then'
+            f' tar -xf "{past}/{ARCHIVE}" -C "$HOME" 2>/dev/null || true;'
+            f' elif [ -d "{past}" ]; then'
             f' cp -a "{past}/." "$HOME/" 2>/dev/null || true;'
-            ' rm -f "$HOME/README.txt"; fi'
+            ' rm -f "$HOME/README.txt"; fi; fi'
         )
         lines.append('touch "$HOME/.spark-restored"')
     if session.get("model"):
@@ -1609,10 +1591,8 @@ class Agent:
         self.next_cache = 0.0
         self.max_save = float(env.get("SPARK_SESSIONS_SAVE_GB", "10") or 10)
         self.max_file = float(env.get("SPARK_SESSIONS_SAVE_FILE_GB", "2") or 2)
-        #: How long one try to keep a home may take, and how many files it
-        #: copies at a time.
-        self.save_hours = float(env.get("SPARK_SESSIONS_SAVE_HOURS", "6") or 6)
-        self.save_threads = int(env.get("SPARK_SESSIONS_SAVE_THREADS", "8") or 8)
+        #: How long one try to keep a home may take.
+        self.save_hours = float(env.get("SPARK_SESSIONS_SAVE_HOURS", "2") or 2)
         #: Homes being copied to storage (session ids), and the copies done
         #: that the portal has not heard about yet.
         self.saving = set()
@@ -2033,7 +2013,6 @@ class Agent:
                     int(self.max_save * 2**30),
                     int(self.max_file * 2**30),
                     json.dumps(owner),
-                    self.save_threads,
                     timeout=self.save_hours * 3600,
                 )
                 if not ok:
@@ -2501,13 +2480,12 @@ class Agent:
 
 def owner_task(argv):
     """What the agent runs as the owner: ``save <home> <dst> <max> <max file>
-    <owner json> [<files at a time>]``."""
+    <owner json>``."""
     if argv[0] == "save":
         home, dst, max_bytes, max_file, owner = argv[1:6]
         max_bytes, max_file = int(max_bytes), int(max_file)
-        threads = int(argv[6]) if len(argv) > 6 else 1
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        _copied, skipped = copy_home(home, dst, max_bytes, max_file, threads)
+        _kept, skipped = pack_home(home, dst, max_bytes, max_file)
         with open(os.path.join(dst, "README.txt"), "w", encoding="utf-8") as fh:
             fh.write(
                 saved_note(
