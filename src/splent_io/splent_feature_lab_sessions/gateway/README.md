@@ -14,9 +14,14 @@ Before forwarding `/console/` or `/v1/`, the gateway asks the portal
 the console key of that booking (`spark-lab-<id>-...`, shown on the session
 page as an address for a Jupyter client on the owner's computer: it comes as
 `Authorization: token ...` and, on websockets, as `?token=...`, which the
-gateway takes out of the query and of its log). The API needs the booking's
-API key (`sk-spark-<id>-...`), which opens no console. The portal answers
-where to and with what credential; neither reaches the client.
+gateway takes out of the query and of its log). Anything else a request
+brings as a credential is not a key and the owner's session decides: the
+JupyterLab in the browser sends its console's own token (its page carries
+it) as `Authorization: token ...` on every API call. The API needs the
+booking's API key (`sk-spark-<id>-...`), which opens no console. The portal
+answers where to and with what credential. The address never reaches the
+client; the console's token reaches only its owner's JupyterLab, and opens
+nothing from outside the tunnel, as the gateway always sets its own.
 
 A helper another feature runs in the lab (register_lab_helper) may open
 another way in that does not pass this gateway: its feature says which and

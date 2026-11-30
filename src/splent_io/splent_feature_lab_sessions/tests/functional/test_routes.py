@@ -285,6 +285,33 @@ def test_the_console_opens_with_its_key_from_outside_the_browser(test_client):
     assert _gate(test_client, "/v1/models", f"Bearer {key}").status_code == 401
 
 
+def test_the_owners_jupyterlab_opens_with_the_token_its_page_carries(test_client):
+    # JupyterLab puts the console's token in its page and sends it on every
+    # API call ("Authorization: token ..."). That is not a console key: the
+    # owner's session still opens the console, and nobody else's does.
+    ana = _user(test_client, "ana@us.es")
+    _user(test_client, "bea@us.es")
+    rid = _booking(test_client, ana, mode="code")
+    _ready(test_client, rid, model=None)
+    with test_client.application.app_context():
+        secret = console_token(rid)
+    api = f"/console/{rid}/api/kernels"
+    for sent in (f"token {secret}", "token x", f"Bearer {secret}"):
+        assert _gate(test_client, api, sent).status_code == 401
+
+    login(test_client, "ana@us.es", "test1234")
+    for sent in (f"token {secret}", "token x", f"Bearer {secret}"):
+        ok = _gate(test_client, api, sent)
+        assert ok.status_code == 200
+        assert ok.headers["X-Gate-Upstream"] == f"10.200.0.11:{ports(rid)[1]}"
+        assert ok.headers["X-Gate-Authorization"] == f"token {secret}"
+    assert _gate(test_client, f"{api}?token={secret}").status_code == 200
+    test_client.get("/logout")
+
+    login(test_client, "bea@us.es", "test1234")
+    assert _gate(test_client, api, f"token {secret}").status_code == 403
+
+
 def test_a_console_key_stops_working_when_its_booking_ends(test_client):
     ana = _user(test_client, "ana@us.es")
     rid = _booking(test_client, ana)

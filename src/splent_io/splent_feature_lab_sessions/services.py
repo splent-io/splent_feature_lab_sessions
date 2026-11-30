@@ -860,15 +860,16 @@ class LabSessionService(BaseService):
         match = CONSOLE_PATH.match(uri)
         if match:
             console_id = int(match.group(1))
-            key = key_in(uri, authorization)
-            if key is not None:
+            if booking_of_lab_key(key_in(uri, authorization)) == console_id:
                 # From outside the browser: the key of this very console.
-                if booking_of_lab_key(key) != console_id:
-                    return 401, None, None
                 reservation = self._on_now_by_id(console_id)
                 if reservation is None:
                     return 403, None, None
             else:
+                # The browser, by its owner's session. Whatever else it
+                # brings as a credential is not a key and changes nothing:
+                # JupyterLab sends the console's own token (its page
+                # carries it) as "Authorization: token ..." on every call.
                 if user is None or not user.is_authenticated:
                     return 401, None, None
                 reservation = self._on_now_by_id(console_id)
