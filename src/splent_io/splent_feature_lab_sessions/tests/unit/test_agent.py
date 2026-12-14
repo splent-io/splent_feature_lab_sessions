@@ -2161,9 +2161,11 @@ def test_what_a_helper_reads_is_kept_short_and_printable(agent):
 # -- installing models, and copying them between the machines ------------------
 
 
-def _hub_layout(root, repo, files, commit="c" * 40):
+def _hub_layout(root, repo, files, commit="c" * 40, shared=False):
     """A model as the Hub's downloads leave it: its files in blobs/ under
-    their hash, the snapshot's links to them, the ref."""
+    their hash, the snapshot's links to them, the ref. ``shared``: as newer
+    huggingface_hub leaves it, each entry of blobs/ a link into a store all
+    repos share (hub/blobs/<2>/<name>), named by another hash."""
     import hashlib
 
     base = root / "hub" / ("models--" + repo.replace("/", "--"))
@@ -2171,7 +2173,14 @@ def _hub_layout(root, repo, files, commit="c" * 40):
     (base / "blobs").mkdir(parents=True, exist_ok=True)
     for rel, raw in files.items():
         blob = hashlib.sha256(raw).hexdigest()
-        (base / "blobs" / blob).write_bytes(raw)
+        if shared:
+            other = hashlib.sha256(b"xet" + raw).hexdigest()
+            store = root / "hub" / "blobs" / other[:2] / other
+            store.parent.mkdir(parents=True, exist_ok=True)
+            store.write_bytes(raw)
+            (base / "blobs" / blob).symlink_to(os.path.relpath(store, base / "blobs"))
+        else:
+            (base / "blobs" / blob).write_bytes(raw)
         (snap / rel).parent.mkdir(parents=True, exist_ok=True)
         (snap / rel).symlink_to(
             os.path.relpath(base / "blobs" / blob, (snap / rel).parent)
@@ -2209,6 +2218,25 @@ def test_a_model_is_copied_whole_and_checked(agent, tmp_path):
     ]
     # Copied again: what is here whole is not sent again.
     agent.copy_from_peer(manifest, lambda rel: pytest.fail("sent again"), str(here))
+
+
+def test_a_model_in_a_shared_store_is_copied_by_its_content_hash(agent, tmp_path):
+    """Newer huggingface_hub links each blob into a store shared by every
+    repo, named by Xet's hash: the copy is checked against the name in the
+    repo's blobs/ (the content's sha256), not that of the store's file."""
+    import hashlib
+
+    there, here = tmp_path / "there", tmp_path / "here"
+    snap = _hub_layout(there, "Qwen/Qwen3-8B", QWEN_FILES, shared=True)
+    manifest = agent.peer_manifest("Qwen/Qwen3-8B", str(there))
+    assert {f["path"]: f["blob"] for f in manifest["files"]} == {
+        rel: hashlib.sha256(raw).hexdigest() for rel, raw in QWEN_FILES.items()
+    }
+    assert agent.blob_bytes("Qwen/Qwen3-8B", str(there)) == sum(
+        len(v) for v in QWEN_FILES.values()
+    )
+    agent.copy_from_peer(manifest, lambda rel: open(snap / rel, "rb"), str(here))
+    assert agent.cached_models(str(here)) == ["Qwen/Qwen3-8B"]
 
 
 def test_a_damaged_file_is_not_kept(agent, tmp_path):

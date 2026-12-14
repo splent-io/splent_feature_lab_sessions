@@ -90,7 +90,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -996,13 +996,14 @@ def glob_escape(path):
 
 
 def blob_bytes(repo, root=MODELS):
-    """Bytes in a repo's blobs folder, the files being written included."""
+    """Bytes in a repo's blobs folder, the files being written included (an
+    entry that links into a store the repos share counts what it links to)."""
     total = 0
     try:
         with os.scandir(os.path.join(repo_dir(repo, root), "blobs")) as entries:
             for entry in entries:
                 try:
-                    total += entry.stat(follow_symlinks=False).st_size
+                    total += entry.stat().st_size
                 except OSError:
                     pass
     except OSError:
@@ -1018,6 +1019,23 @@ def safe_rel(rel):
         and not rel.startswith("/")
         and all(p not in ("", ".", "..") for p in parts)
     )
+
+
+def blob_name(path, base):
+    """The name a snapshot file has in its repo's blobs/ (``base``/blobs),
+    which the Hub gives by content: the sha256 of a big (LFS) file, git's
+    sha1 of a small one; "" when it has none. Newer huggingface_hub keeps
+    that entry as a link too, into a store every repo shares whose names are
+    another hash (Xet's), so the name is that of the hop into blobs/, not
+    that of the file the links end at."""
+    blobs = os.path.realpath(os.path.join(base, "blobs"))
+    for _ in range(8):
+        if not os.path.islink(path):
+            return ""
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
+        if os.path.realpath(os.path.dirname(path)) == blobs:
+            return os.path.basename(path)
+    return ""
 
 
 def peer_manifest(name, root=MODELS, here=None):
@@ -1036,7 +1054,7 @@ def peer_manifest(name, root=MODELS, here=None):
         path = os.path.join(snap, rel)
         if not os.path.isfile(path):
             return None
-        blob = os.path.basename(os.path.realpath(path)) if os.path.islink(path) else ""
+        blob = blob_name(path, repo_dir(repo, root))
         files.append(
             {
                 "path": rel,
