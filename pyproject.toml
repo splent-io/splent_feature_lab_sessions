@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "splent_feature_lab_sessions"
-version = "0.2.1"
+version = "0.3.0"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "LGPL-3.0-or-later"
@@ -46,7 +46,7 @@ archetype = "full"
 [tool.splent.contract.provides]
 routes     = ["/sessions", "/sessions/<int:reservation_id>", "/sessions/<int:reservation_id>/chat", "/sessions/<int:reservation_id>/chat/file", "/sessions/<int:reservation_id>/chat/read", "/sessions/<int:reservation_id>/chat/search", "/sessions/<int:reservation_id>/continue", "/sessions/<int:reservation_id>/state", "/sessions/admin/incidents", "/sessions/admin/incidents/reviewed", "/sessions/admin/usage", "/sessions/api/node/<int:node>", "/sessions/blocked", "/sessions/gate"]
 blueprints = ["lab_sessions_bp"]
-models     = ["CachedModel", "LabIncident", "LabSession", "NodeImage", "SavedSession", "SessionResume", "StartTime"]
+models     = ["CachedModel", "LabIncident", "LabSession", "ModelInstall", "NodeImage", "NodeRuntime", "SavedSession", "SessionResume", "StartTime"]
 commands   = []
 hooks      = []
 services   = ["LabSessionService"]
@@ -58,12 +58,13 @@ docker     = []
 features = ["auth", "reservations"]
 features_optional = ["lab_storage", "node_monitor"]
 env_vars = ["LAB_SESSIONS_MACHINE_GB", "LAB_SESSIONS_NODE_ADDRESSES", "LAB_SESSIONS_SEARCH_URL", "MODEL"]
+config_keys = ["LAB_SESSIONS_HF_TOKEN"]
 signals  = []
 
 [tool.splent.contract.extensible]
 services  = ["LabSessionService"]
 templates = ["lab_sessions/admin_incidents.html", "lab_sessions/admin_usage.html", "lab_sessions/blocked.html", "lab_sessions/chat.html", "lab_sessions/list.html", "lab_sessions/over.html", "lab_sessions/session.html"]
-models    = ["CachedModel", "LabIncident", "LabSession", "NodeImage", "SavedSession", "SessionResume", "StartTime"]
+models    = ["CachedModel", "LabIncident", "LabSession", "ModelInstall", "NodeImage", "NodeRuntime", "SavedSession", "SessionResume", "StartTime"]
 hooks     = ["lab_sessions.session.connect"]
 routes    = true
 
