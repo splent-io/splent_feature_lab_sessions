@@ -17,7 +17,8 @@
 .li-log { max-height: 22rem; overflow: auto; font-size: .75rem; background: var(--s-subtle, #f1f3f5); border-radius: .375rem; padding: .5rem .75rem; margin: .4rem 0 0; white-space: pre-wrap; }
 .li-kind { font-size: .75rem; font-weight: 600; border-radius: 999px; padding: .15rem .6rem; white-space: nowrap; background: var(--s-subtle, #f1f3f5); }
 .li-kind-model, .li-kind-start, .li-kind-agent { color: #8c1d18; background: #fce8e6; }
-.li-kind-save, .li-kind-reshard { color: #8a4b00; background: #fff4e5; }
+.li-kind-save, .li-kind-reshard, .li-kind-install, .li-kind-runtime { color: #8a4b00; background: #fff4e5; }
+.li-kind-unsupported { color: #8c1d18; background: #fce8e6; }
 .li-kind-mining { color: #fff; background: #b3261e; }
 .li-kind-gpu { color: #fff; background: #a35200; }
 </style>
@@ -31,6 +32,9 @@
     'agent': _('Agent'),
     'mining': _('Mining'),
     'gpu': _('GPU flat out'),
+    'unsupported': _('No runtime for it'),
+    'install': _('Not installed'),
+    'runtime': _('Runtime'),
 } %}
 {% set new = incidents | selectattr('reviewed_at', 'none') | list | length %}
 

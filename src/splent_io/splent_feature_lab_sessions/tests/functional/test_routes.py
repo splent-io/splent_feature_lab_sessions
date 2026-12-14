@@ -126,7 +126,7 @@ def test_a_booking_on_now_runs_on_its_first_machine(test_client):
     _booking(test_client, ana, starts=2)  # not yet
     _booking(test_client, ana, status=CANCELLED)
 
-    assert _agent(test_client, 1).get_json() == {"sessions": []}
+    assert _agent(test_client, 1).get_json()["sessions"] == []
     [session] = _agent(test_client, 2).get_json()["sessions"]
     model_port, console_port = ports(rid)
     assert session["id"] == rid and session["model"] == "Qwen/Qwen3-8B"
@@ -253,7 +253,7 @@ def test_the_console_closes_when_the_booking_ends(test_client):
         r.end = _now() - timedelta(minutes=1)
         db.session.commit()
     assert _gate(test_client, f"/console/{rid}/").status_code == 403
-    assert _agent(test_client, 1).get_json() == {"sessions": []}
+    assert _agent(test_client, 1).get_json()["sessions"] == []
 
 
 def test_the_console_opens_with_its_key_from_outside_the_browser(test_client):
@@ -1616,3 +1616,162 @@ def test_a_helper_needs_a_name_the_agent_can_load(helpers):
         helpers.register_lab_helper("../x", lambda r: None, lambda *a: None)
     with pytest.raises(ValueError):
         helpers.register_lab_helper("Notes", lambda r: None, lambda *a: None)
+
+
+# -- runtimes, installs and the models every machine keeps --------------------
+
+LLAMA_OLD = {
+    "name": "llama",
+    "label": "llama.cpp",
+    "family": "llama",
+    "serves": "gguf",
+    "image": "ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:aa",
+    "version": "b12375",
+    "capabilities": {
+        "version": "b12375",
+        "architectures": ["qwen3", "qwen4"],
+        "pre_tokenizers": ["qwen2"],
+    },
+}
+VLLM = {
+    "name": "vllm",
+    "label": "vLLM",
+    "family": "vllm",
+    "serves": "safetensors",
+    "image": "nvcr.io/nvidia/vllm:26.09-py3@sha256:bb",
+    "version": "0.29",
+    "capabilities": {
+        "version": "0.29",
+        "architectures": ["Qwen3ForCausalLM"],
+        "model_types": ["qwen3"],
+    },
+}
+QWEN4_GGUF = {
+    "name": "ggml-org/Qwen4-35B-A3B-GGUF:Q8_0",
+    "format": "gguf",
+    "gguf_arch": "qwen4",
+    "pre_tokenizer": "qwen4",
+    "files": {},
+    "bytes": 1,
+}
+
+
+def _say(client, node, **payload):
+    return client.post(
+        f"/sessions/api/node/{node}",
+        json={"sessions": [], **payload},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+
+
+def test_the_agents_say_their_runtimes_and_what_each_serves(test_client):
+    from splent_io.splent_feature_lab_sessions.services import runtimes_of
+
+    weird = {"name": "Bad Name", "family": "x", "serves": "y", "image": "z"}
+    assert _say(test_client, 1, runtimes=[VLLM, LLAMA_OLD, weird]).status_code == 200
+    with test_client.application.app_context():
+        got = runtimes_of(1)
+        assert [r["name"] for r in got] == ["vllm", "llama"]
+        assert got[1]["capabilities"]["pre_tokenizers"] == ["qwen2"]
+        assert runtimes_of(2) == []
+    # Said again without capabilities (they did not change): they stay.
+    plain = {k: v for k, v in LLAMA_OLD.items() if k != "capabilities"}
+    _say(test_client, 1, runtimes=[plain])
+    with test_client.application.app_context():
+        got = runtimes_of(1)
+        assert [r["name"] for r in got] == ["llama"]
+        assert got[0]["capabilities"]["version"] == "b12375"
+
+
+def test_a_model_is_bookable_only_where_a_runtime_serves_it(test_client, monkeypatch):
+    from splent_io.splent_feature_lab_sessions import services
+
+    services._facts_said.clear()
+    monkeypatch.setattr(
+        services._modelspec(), "facts_on_hub", lambda name, token, timeout: QWEN4_GGUF
+    )
+    with test_client.application.app_context():
+        # No machine has said its runtimes: any machine.
+        assert services.servable_nodes(QWEN4_GGUF["name"]) == (None, "")
+    newer = dict(
+        LLAMA_OLD,
+        capabilities=dict(LLAMA_OLD["capabilities"], pre_tokenizers=["qwen2", "qwen4"]),
+    )
+    _say(test_client, 1, runtimes=[VLLM, LLAMA_OLD])
+    _say(test_client, 2, runtimes=[VLLM, newer])
+    with test_client.application.app_context():
+        assert services.servable_nodes(QWEN4_GGUF["name"]) == (
+            {2},
+            "llama.cpp b12375 does not know the pre-tokenizer 'qwen4'",
+        )
+    _say(test_client, 2, runtimes=[VLLM, LLAMA_OLD])
+    with test_client.application.app_context():
+        able, why = services.servable_nodes(QWEN4_GGUF["name"])
+        assert able == set() and "pre-tokenizer 'qwen4'" in why
+
+
+def test_what_the_hub_cannot_say_refuses_nothing(test_client, monkeypatch):
+    from splent_io.splent_feature_lab_sessions import services
+
+    services._facts_said.clear()
+    _say(test_client, 1, runtimes=[VLLM, LLAMA_OLD])
+    spec = services._modelspec()
+
+    def down(name, token, timeout):
+        raise OSError("the Hub is down")
+
+    monkeypatch.setattr(spec, "facts_on_hub", down)
+    with test_client.application.app_context():
+        assert services.servable_nodes("acme/m") == (None, "")
+
+    def nothing(name, token, timeout):
+        raise LookupError("acme/x-GGUF has no complete GGUF files for Q9")
+
+    services._facts_said.clear()
+    monkeypatch.setattr(spec, "facts_on_hub", nothing)
+    with test_client.application.app_context():
+        assert services.servable_nodes("acme/x-GGUF:Q9") == (
+            set(),
+            "acme/x-GGUF has no complete GGUF files for Q9",
+        )
+
+
+def test_every_machine_is_told_the_models_to_keep(test_client):
+    ana = _user(test_client, "ana@us.es")
+    _booking(test_client, ana, nodes="2", starts=5)
+    _booking(test_client, ana, mode="code", starts=2)
+    _say(test_client, 1, cached=["acme/Small-3B", "Qwen/Qwen3-8B"])
+    _say(test_client, 2, cached=["acme/Next-GGUF:Q4"])
+    for node in (1, 2):
+        models = _agent(test_client, node).get_json()["models"]
+        # The booked one first (once), then every one any machine has.
+        assert models == ["Qwen/Qwen3-8B", "acme/Next-GGUF:Q4", "acme/Small-3B"]
+
+
+def test_the_agents_say_what_they_install(test_client):
+    from splent_io.splent_feature_lab_sessions.services import installs_of
+
+    _say(
+        test_client,
+        1,
+        installing={
+            "Qwen/Qwen3-8B": {
+                "state": "copying",
+                "done": 5,
+                "total": 10,
+                "source": "machine 10.100.80.1",
+            },
+            "acme/odd": {"state": "unsupported", "error": "no runtime"},
+            "acme/weird": {"state": "dancing"},
+            "../bad": {"state": "failed"},
+        },
+    )
+    with test_client.application.app_context():
+        rows = {r.name: (r.state, r.done, r.total, r.error) for r in installs_of(1)}
+    assert rows == {
+        "Qwen/Qwen3-8B": ("copying", 5, 10, ""),
+        "acme/odd": ("unsupported", 0, 0, "no runtime"),
+    }
+    _say(test_client, 1, installing={})
+    with test_client.application.app_context():
+        assert installs_of(1) == []

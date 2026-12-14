@@ -16,8 +16,11 @@ there is nothing to store and nothing to leak from the database.
 
 import hashlib
 import hmac
+import json
 import math
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
@@ -35,7 +38,9 @@ from splent_io.splent_feature_lab_sessions.models import (
     CachedModel,
     LabIncident,
     LabSession,
+    ModelInstall,
     NodeImage,
+    NodeRuntime,
     SavedSession,
     SessionResume,
     StartTime,
@@ -384,6 +389,18 @@ def record_images(node: int, images) -> None:
     db.session.commit()
 
 
+def installs_of(node: int) -> list[ModelInstall]:
+    """What ``node`` is installing, or could not, as its agent last said."""
+    return (
+        _quiet(
+            lambda: ModelInstall.query.filter_by(node=node)
+            .order_by(ModelInstall.name)
+            .all()
+        )
+        or []
+    )
+
+
 def images_of(node: int) -> list[NodeImage]:
     """The images ``node`` runs sessions with, as its agent last said."""
     return (
@@ -392,6 +409,233 @@ def images_of(node: int) -> list[NodeImage]:
         )
         or []
     )
+
+
+# -- the model servers of each machine and what they can serve -------------
+
+RUNTIME_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
+RUNTIMES_MAX = 10
+#: The most characters of a runtime's capabilities, as JSON.
+CAPABILITIES_MAX = 400_000
+
+
+def _text(value, size: int) -> str:
+    return "".join(ch for ch in str(value or "") if ch.isprintable()).strip()[:size]
+
+
+def record_runtimes(node: int, runtimes) -> None:
+    """Keep the runtimes the agent of ``node`` lists, in its order. Their
+    capabilities come when they change: a runtime said without them keeps
+    the ones it had."""
+    if not isinstance(runtimes, list):
+        return
+    kept = {}
+    for position, entry in enumerate(runtimes[:RUNTIMES_MAX]):
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not RUNTIME_NAME.match(name) or name in kept:
+            continue
+        caps = entry.get("capabilities")
+        text = json.dumps(caps) if isinstance(caps, dict) else None
+        kept[name] = {
+            "position": position,
+            "family": _text(entry.get("family"), 20),
+            "serves": _text(entry.get("serves"), 20),
+            "label": _text(entry.get("label"), 100),
+            "image": _text(entry.get("image"), 300),
+            "version": _text(entry.get("version"), 60) or None,
+            "capabilities": text if text and len(text) <= CAPABILITIES_MAX else None,
+        }
+    now = utcnow()
+    for row in NodeRuntime.query.filter_by(node=node).all():
+        if row.name not in kept:
+            db.session.delete(row)
+    for name, values in kept.items():
+        row = db.session.get(NodeRuntime, (node, name))
+        if row is None:
+            row = NodeRuntime(node=node, name=name)
+            db.session.add(row)
+        caps = values.pop("capabilities")
+        for key, value in values.items():
+            setattr(row, key, value)
+        if caps is not None:
+            row.capabilities = caps
+        row.seen_at = now
+    db.session.commit()
+
+
+def runtimes_of(node: int) -> list[dict]:
+    """The runtimes of ``node`` in the order its agent tries them, each as
+    modelspec reads them (``capabilities``: None until known)."""
+    rows = (
+        _quiet(
+            lambda: NodeRuntime.query.filter_by(node=node)
+            .order_by(NodeRuntime.position)
+            .all()
+        )
+        or []
+    )
+    out = []
+    for row in rows:
+        try:
+            caps = json.loads(row.capabilities) if row.capabilities else None
+        except ValueError:
+            caps = None
+        out.append(
+            {
+                "name": row.name,
+                "family": row.family,
+                "serves": row.serves,
+                "label": row.label,
+                "image": row.image,
+                "capabilities": caps if isinstance(caps, dict) else None,
+            }
+        )
+    return out
+
+
+INSTALL_STATES = ("checking", "copying", "downloading", "failed", "unsupported")
+
+
+def record_installs(node: int, installing) -> None:
+    """Keep what the agent of ``node`` says it is installing, or could not,
+    replacing what it said before."""
+    if not isinstance(installing, dict):
+        return
+    kept = {}
+    for name, state in list(installing.items())[:200]:
+        if not isinstance(name, str) or not HF_NAME.match(name):
+            continue
+        if not isinstance(state, dict) or state.get("state") not in INSTALL_STATES:
+            continue
+        kept[name] = state
+    now = utcnow()
+    for row in ModelInstall.query.filter_by(node=node).all():
+        if row.name not in kept:
+            db.session.delete(row)
+    for name, state in kept.items():
+        row = db.session.get(ModelInstall, (node, name))
+        if row is None:
+            row = ModelInstall(node=node, name=name)
+            db.session.add(row)
+        row.state = state["state"]
+        row.done = _bounded(state.get("done"), 0, 2**50) or 0
+        row.total = _bounded(state.get("total"), 0, 2**50) or 0
+        row.source = _text(state.get("source"), 100)
+        row.error = _text(state.get("error"), 300)
+        row.seen_at = now
+    db.session.commit()
+
+
+#: How far ahead the models of bookings are installed on the machines.
+PREFETCH_DAYS = 14
+DESIRED_MAX = 300
+
+
+def desired_models(now=None) -> list[str]:
+    """The models every machine should have on its disk: those of the
+    bookings not over yet (the soonest first), then those any machine has,
+    so that any of them can start a model without waiting for it."""
+    from splent_io.splent_feature_reservations.models import (
+        LIVE,
+        MODE_MODEL,
+        Reservation,
+    )
+
+    now = now or utcnow()
+    booked = (
+        _quiet(
+            lambda: Reservation.query.filter(
+                Reservation.status.in_(LIVE),
+                Reservation.mode == MODE_MODEL,
+                Reservation.end > now,
+                Reservation.start < now + timedelta(days=PREFETCH_DAYS),
+            )
+            .order_by(Reservation.start, Reservation.id)
+            .all()
+        )
+        or []
+    )
+    out, seen = [], set()
+    names = [r.model for r in booked] + sorted(
+        cached_by_node(lower=False), key=str.lower
+    )
+    for name in names:
+        if name and HF_NAME.match(name) and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append(name)
+    return out[:DESIRED_MAX]
+
+
+#: What the Hub says of a model, kept a while: (until, facts or None).
+_facts_said = {}
+_facts_lock = threading.Lock()
+FACTS_SECONDS = 6 * 3600
+FACTS_RETRY_SECONDS = 300
+
+
+def _modelspec():
+    from splent_io.splent_feature_lab_sessions.agent import modelspec
+
+    return modelspec
+
+
+def model_facts(name: str):
+    """What model ``name`` is (its format, architecture...), read from the
+    Hub as the machines will install it; {"missing": why} when the Hub has
+    nothing of it a machine could serve, None when it cannot be told now."""
+    key = name.lower()
+    now = time.monotonic()
+    with _facts_lock:
+        said = _facts_said.get(key)
+    if said and said[0] > now:
+        return said[1]
+    spec = _modelspec()
+    token = current_app.config.get("LAB_SESSIONS_HF_TOKEN", "") or ""
+    try:
+        facts, keep = spec.facts_on_hub(name, token, timeout=10), FACTS_SECONDS
+    except LookupError as e:
+        facts, keep = {"missing": str(e)}, FACTS_SECONDS
+    except Exception:
+        current_app.logger.info("the Hub could not say what %s is", name, exc_info=True)
+        facts, keep = None, FACTS_RETRY_SECONDS
+    with _facts_lock:
+        if len(_facts_said) > 500:
+            _facts_said.clear()
+        _facts_said[key] = (now + keep, facts)
+    return facts
+
+
+def servable_nodes(name: str):
+    """The machines whose runtimes can serve model ``name``, and why the
+    others cannot: ``(set, why)``; ``(None, "")`` when it cannot be told
+    (no machine has said its runtimes yet, or the Hub cannot say). A
+    machine that has not said its runtimes, or whose runtimes have not read
+    what they serve yet, counts as able."""
+    from splent_io.splent_feature_reservations.services import node_names
+
+    nodes = range(1, len(node_names()) + 1)
+    by_node = {n: runtimes_of(n) for n in nodes}
+    if not any(by_node.values()):
+        return None, ""
+    facts = model_facts(name)
+    if facts is None:
+        return None, ""
+    if "missing" in facts:
+        return set(), facts["missing"]
+    spec = _modelspec()
+    able, why = set(), []
+    for node, runtimes in by_node.items():
+        if not runtimes:
+            able.add(node)
+            continue
+        runtime, reason = spec.choose(runtimes, facts)
+        if runtime is not None:
+            able.add(node)
+        elif reason and reason not in why:
+            why.append(reason)
+    return able, "; ".join(why)
 
 
 def is_embedding(model: str | None) -> bool:

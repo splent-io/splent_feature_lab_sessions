@@ -1,0 +1,71 @@
+{
+  "about": "The model servers the machines run and the options some models need. The agent picks, for each model, the first runtime here whose capabilities (read from its image) include the model's architecture. Images are pinned by digest: updating one is changing it here and installing the agent again. env_image names the variable in /etc/spark-sessions.env that may replace the image on one machine.",
+  "runtimes": [
+    {
+      "name": "vllm",
+      "label": "vLLM (NVIDIA 26.09)",
+      "family": "vllm",
+      "serves": "safetensors",
+      "image": "nvcr.io/nvidia/vllm:26.09-py3@sha256:557747337846eecf34486866f3d992383c6f8af869fdb0e365b5093fcaee02c2",
+      "env_image": "SPARK_SESSIONS_VLLM_IMAGE",
+      "entrypoint": false,
+      "compile_cache": "compile-cache"
+    },
+    {
+      "name": "vllm-next",
+      "label": "vLLM nightly",
+      "family": "vllm",
+      "serves": "safetensors",
+      "image": "vllm/vllm-openai:nightly@sha256:7474ce29a0708258e5de643b44bac82755dadc4c3360ffff0ff6b2d0c53e19be",
+      "env_image": "SPARK_SESSIONS_VLLM_NEXT_IMAGE",
+      "entrypoint": true,
+      "compile_cache": "compile-cache/next"
+    },
+    {
+      "name": "llama",
+      "label": "llama.cpp",
+      "family": "llama",
+      "serves": "gguf",
+      "image": "ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:9fc5d9d600536164b454a6594d0444b5264c7fadf97950df5023e78455419f01",
+      "env_image": "SPARK_SESSIONS_LLAMA_IMAGE"
+    }
+  ],
+  "rules": [
+    {
+      "about": "sentence-transformers models (they bring modules.json) turn text into vectors: vLLM serves them with its pooling runner, on /v1/embeddings",
+      "family": "vllm",
+      "when": {"files": "modules.json"},
+      "args": ["--runner", "pooling"]
+    },
+    {
+      "about": "Mistral's own releases bring their tokenizer as tekken.json, which vLLM reads only in mistral mode",
+      "family": "vllm",
+      "when": {"files": "tekken.json"},
+      "args": ["--tokenizer-mode", "mistral"]
+    },
+    {
+      "about": "and their image processor fails on start, so they serve text only",
+      "family": "vllm",
+      "when": {"files": ["tekken.json", "processor_config.json"]},
+      "args": ["--limit-mm-per-prompt", "{\"image\": 0}"]
+    },
+    {
+      "about": "Inkling 2 thinks and calls tools in its own format: its parsers, as the vLLM recipe for it serves it",
+      "family": "vllm",
+      "when": {"model_type": ["inkling2", "inkling2_loop", "inkling2_model"]},
+      "args": ["--reasoning-parser", "inkling", "--tool-call-parser", "inkling", "--enable-auto-tool-choice"]
+    },
+    {
+      "about": "a GGUF embedding model pools (its header says how): llama-server answers /v1/embeddings",
+      "family": "llama",
+      "when": {"pooling": true},
+      "args": ["--embeddings"]
+    },
+    {
+      "about": "older GGUF embedding conversions do not say they pool; their names do",
+      "family": "llama",
+      "when": {"name_contains": "embed"},
+      "args": ["--embeddings"]
+    }
+  ]
+}

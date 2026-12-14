@@ -5,6 +5,7 @@ model booking) and the JupyterLab its owner opens in the browser. The
 booking says what should run; this row says what is actually running.
 """
 
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from splent_framework.db import db
 
 from splent_io.splent_feature_auth.models import utcnow
@@ -87,9 +88,54 @@ class StartTime(db.Model):
         return f"StartTime<{self.node} {self.name} {'first ' if self.first else ''}{self.seconds}>"
 
 
+class NodeRuntime(db.Model):
+    """A model server a machine runs (vLLM, llama.cpp...), in the order the
+    agent tries them, with what its image can serve (``capabilities``, JSON:
+    the architectures it knows...) as the agent read it from the image: a
+    model is booked only where one of them can serve it."""
+
+    __tablename__ = "lab_node_runtime"
+
+    node = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(40), primary_key=True)
+    position = db.Column(db.Integer, nullable=False, default=0)
+    family = db.Column(db.String(20), nullable=False)
+    serves = db.Column(db.String(20), nullable=False)
+    label = db.Column(db.String(100), nullable=False, default="")
+    image = db.Column(db.String(300), nullable=False)
+    version = db.Column(db.String(60), nullable=True)
+    capabilities = db.Column(
+        db.Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
+    seen_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def __repr__(self):
+        return f"NodeRuntime<{self.node} {self.name} {self.version}>"
+
+
+class ModelInstall(db.Model):
+    """A model a machine is installing (copying from another machine or
+    downloading from the Hub), or could not, as its agent last said."""
+
+    __tablename__ = "lab_model_install"
+
+    node = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), primary_key=True)
+    state = db.Column(db.String(20), nullable=False)
+    done = db.Column(db.BigInteger, nullable=False, default=0)
+    total = db.Column(db.BigInteger, nullable=False, default=0)
+    source = db.Column(db.String(100), nullable=False, default="")
+    error = db.Column(db.String(300), nullable=False, default="")
+    seen_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    def __repr__(self):
+        return f"ModelInstall<{self.node} {self.name} {self.state}>"
+
+
 class NodeImage(db.Model):
-    """An image a machine runs sessions with (``kind``: lab, vllm,
-    vllm_next, llama), as its agent last said: for the technical sheet."""
+    """An image a machine runs sessions with (``kind``: lab, or a runtime's
+    name such as vllm, vllm_next, llama), as its agent last said: for the
+    technical sheet."""
 
     __tablename__ = "lab_node_image"
 
@@ -147,6 +193,9 @@ INCIDENT_KINDS = (
     "agent",  # the agent itself failed a round
     "mining",  # a lab ran a miner or talked to a mining pool; it was killed
     "gpu",  # the GPU ran flat out for long with no code session
+    "unsupported",  # no runtime on the machine can serve a model
+    "install",  # a model could not be installed (copied or downloaded)
+    "runtime",  # what a runtime's image serves could not be read
 )
 
 

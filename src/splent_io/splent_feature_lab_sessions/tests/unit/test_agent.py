@@ -29,7 +29,11 @@ def _no_firewall(request, monkeypatch):
         module = request.getfixturevalue("agent")
         monkeypatch.setattr(module, "guard_labs", lambda address: "")
         monkeypatch.setattr(module, "iptables", lambda *a: (1, "no iptables"))
-        monkeypatch.setattr(module, "hub_model_type", lambda *a, **k: "")
+
+        def no_hub(*a, **k):
+            raise OSError("no Hub in the tests")
+
+        monkeypatch.setattr(module.modelspec, "facts_on_hub", no_hub)
 
 
 def _session(**extra):
@@ -397,8 +401,10 @@ def _started(agent, monkeypatch, tmp_path, name, env=None):
     """Start ``name`` with docker faked; returns its env file as a dict."""
     monkeypatch.setattr(agent, "ROOT", str(tmp_path))
     monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "warehouse"))
+    monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
     monkeypatch.setattr(agent.os, "chown", lambda *a: None)
     monkeypatch.setattr(agent, "docker", lambda *a, **k: (0, ""))
+    _install(tmp_path / "models", "Qwen/Qwen3-8B")
     bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1", **(env or {})})
     bot.start(name, _session())
     which = "model.env" if name.endswith("-model") else "lab.env"
@@ -477,34 +483,22 @@ def test_a_start_is_expected_to_take_what_it_took_last_time(agent, tmp_path):
     )
 
 
-def test_a_first_start_is_kept_apart_with_the_size_downloaded(
+def test_a_start_is_kept_and_older_first_starts_still_go_to_the_portal(
     agent, monkeypatch, tmp_path
 ):
     from datetime import datetime, timedelta, timezone
 
-    bot = _bot(agent, monkeypatch, tmp_path)
-    on_disk = {"acme/old": 9.0}
-    monkeypatch.setattr(agent, "snapshot_gib", lambda name, *a: on_disk.get(name, 0.0))
-    began = datetime.now(timezone.utc) - timedelta(seconds=300)
-    for name, model in (("spark-s1-model", "acme/new"), ("spark-s2-model", "acme/old")):
-        bot.started_at[name] = began
-        bot.progress(name, model, "", told=900)
-    # acme/new was not on the disk when it began: this start downloads it.
-    assert bot.downloading == {"spark-s1-model"}
-    on_disk["acme/new"] = 15.04
-    bot.learn("spark-s1-model", "acme/new")
-    bot.learn("spark-s2-model", "acme/old")
-    assert bot.firsts == {"acme/new": [300, 15.0]}
-    assert bot.timings == {"acme/old": 300}
-    kept = json.loads((tmp_path / "first-start-times.json").read_text())
-    assert kept == {"acme/new": [300, 15.0]}
-    again = agent.Agent(
-        {
-            "SPARK_SESSIONS_ADDRESS": "10.0.0.1",
-            "SPARK_SESSIONS_URL": "http://p/sessions/api/node/1",
-        }
+    (tmp_path / "first-start-times.json").write_text(
+        json.dumps({"acme/new": [610, 15.0]})
     )
-    assert again.firsts == {"acme/new": [300.0, 15.0]}
+    bot = _bot(agent, monkeypatch, tmp_path)
+    began = datetime.now(timezone.utc) - timedelta(seconds=300)
+    bot.started_at["spark-s2-model"] = began
+    bot.progress("spark-s2-model", "acme/old", "", told=900)
+    bot.learn("spark-s2-model", "acme/old")
+    # A model is installed before its server starts: a start is a start.
+    assert bot.timings == {"acme/old": 300}
+    assert bot.firsts == {"acme/new": [610, 15.0]}
 
 
 def test_docker_start_times(agent):
@@ -513,49 +507,90 @@ def test_docker_start_times(agent):
     assert agent.parse_started("Error: No such object") is None
 
 
-def test_mistral_tokenizers_are_read_in_mistral_mode(agent, tmp_path):
-    for name, files in (
-        (
-            "mistralai/Ministral-3-8B-Instruct-2512",
-            ("tekken.json", "config.json", "processor_config.json"),
-        ),
-        ("mistralai/Mistral-Small", ("tekken.json", "config.json")),
-        ("Qwen/Qwen3-8B", ("tokenizer.json", "config.json")),
-    ):
-        snap = (
-            tmp_path
-            / "hub"
-            / ("models--" + name.replace("/", "--"))
-            / "snapshots"
-            / "a"
-        )
-        snap.mkdir(parents=True)
-        for f in files:
-            (snap / f).write_text("{}")
-    root = str(tmp_path)
-    assert agent.serve_options("mistralai/Ministral-3-8B-Instruct-2512", root) == [
+def test_the_rules_give_some_models_their_options(agent, monkeypatch, tmp_path):
+    models = tmp_path / "models"
+    _install(
+        models,
+        "mistralai/Ministral-3-8B-Instruct-2512",
+        extra=("tekken.json", "processor_config.json"),
+    )
+    _install(models, "mistralai/Mistral-Small", extra=("tekken.json",))
+    _install(models, "Qwen/Qwen3-Embedding-8B", extra=("modules.json",))
+    args, _env = _command(
+        agent, monkeypatch, tmp_path, "mistralai/Ministral-3-8B-Instruct-2512"
+    )
+    assert args[-4:] == [
         "--tokenizer-mode",
         "mistral",
         "--limit-mm-per-prompt",
         '{"image": 0}',
     ]
-    assert agent.serve_options("mistralai/Mistral-Small", root) == [
-        "--tokenizer-mode",
-        "mistral",
-    ]
-    assert agent.serve_options("Qwen/Qwen3-8B", root) == []
-    assert agent.serve_options("nobody/nothing", root) == []
+    args, _env = _command(agent, monkeypatch, tmp_path, "mistralai/Mistral-Small")
+    assert args[-2:] == ["--tokenizer-mode", "mistral"]
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-Embedding-8B")
+    assert args[-2:] == ["--runner", "pooling"]
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
+    assert "--tokenizer-mode" not in args and "--runner" not in args
 
 
-def test_embedding_models_are_served_by_the_pooling_runner(agent, tmp_path):
-    snap = tmp_path / "hub" / "models--Qwen--Qwen3-Embedding-8B" / "snapshots" / "a"
-    snap.mkdir(parents=True)
-    for f in ("config.json", "modules.json", "tokenizer.json"):
-        (snap / f).write_text("{}")
-    assert agent.serve_options("Qwen/Qwen3-Embedding-8B", str(tmp_path)) == [
-        "--runner",
-        "pooling",
+def test_a_rule_that_names_what_it_does_not_know_holds_for_no_model(agent):
+    facts = {"name": "acme/m", "format": "safetensors", "has": ["config.json"]}
+    rules = [
+        {"family": "vllm", "when": {"filez": "config.json"}, "args": ["--x"]},
+        {"family": "llama", "when": {}, "args": ["--y"]},
+        {"when": {"format": "safetensors"}, "args": ["--z"]},
+        {"when": {"format": "safetensors"}, "args": ["--z"]},
     ]
+    runtime = {"name": "vllm", "family": "vllm"}
+    assert agent.modelspec.extra_args(rules, runtime, facts) == ["--z"]
+
+
+def _gguf(arch="qwen3", pre="qwen2", pooling=None):
+    """The first bytes of a GGUF file whose header says ``arch``, ``pre``
+    and, given, the pooling."""
+    import struct
+
+    def text(t):
+        raw = t.encode()
+        return struct.pack("<Q", len(raw)) + raw
+
+    pairs = [
+        text("general.architecture") + struct.pack("<I", 8) + text(arch),
+        text("tokenizer.ggml.pre") + struct.pack("<I", 8) + text(pre),
+    ]
+    if pooling is not None:
+        pairs.append(
+            text(f"{arch}.pooling_type")
+            + struct.pack("<I", 4)
+            + struct.pack("<I", pooling)
+        )
+    return b"GGUF" + struct.pack("<IQQ", 3, 0, len(pairs)) + b"".join(pairs)
+
+
+def _install(root, name, extra=(), config=None, gguf=None, commit="a"):
+    """Put model ``name`` on a machine's disk at ``root`` as installed: a
+    safetensors one with its config.json, a GGUF quantisation with its
+    header (``gguf``: the bytes, by default a qwen3)."""
+    from pathlib import Path
+
+    root = Path(root)
+    repo, quant, revision = name, "", "main"
+    if "@" in repo:
+        repo, revision = repo.split("@", 1)
+    if ":" in repo:
+        repo, quant = repo.split(":", 1)
+    if quant:
+        snap = _snapshot(root, repo, list(extra), commit, revision)
+        snap.mkdir(parents=True, exist_ok=True)
+        (snap / f"model-{quant}.gguf").write_bytes((gguf or _gguf()) + b"\0" * 64)
+        return snap
+    snap = _snapshot(root, repo, ["model.safetensors", *extra], commit, revision)
+    (snap / "config.json").write_text(
+        json.dumps(
+            config or {"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}
+        )
+    )
+    return snap
 
 
 def _snapshot(tmp_path, repo, files, commit="a", ref="main"):
@@ -630,30 +665,55 @@ def test_other_branches_are_cached_by_name(agent, tmp_path):
     assert agent.snapshot_gib("acme/model@v3", root) == 0
 
 
-def _command(agent, monkeypatch, tmp_path, model):
-    """The docker command that starts a model session, and its env file."""
+def _command(agent, monkeypatch, tmp_path, model, caps=None, install=True):
+    """The docker command that starts a model session, and its env file:
+    the model installed first (unless it is there already, or ``install``
+    is off), the runtimes able to serve what ``caps`` says."""
     seen = []
+    models = tmp_path / "models"
+    if install and not agent.snapshot_dir(
+        agent.split_name(model)[0], agent.split_name(model)[2], str(models)
+    ):
+        _install(models, model)
     monkeypatch.setattr(agent, "ROOT", str(tmp_path))
     monkeypatch.setattr(agent, "STORAGE", str(tmp_path / "warehouse"))
     monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
     monkeypatch.setattr(agent.os, "chown", lambda *a: None)
     monkeypatch.setattr(agent, "docker", lambda *a, **k: seen.append(a) or (0, ""))
     bot = agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1"})
+    bot.caps = dict(caps or {})
     bot.start("spark-s7-model", _session(model=model))
     run = next(list(call) for call in seen if call and call[0] == "run")
     lines = (tmp_path / "7" / "model.env").read_text().splitlines()
     return run, dict(line.split("=", 1) for line in lines)
 
 
-def test_gguf_is_served_by_llama_cpp(agent, monkeypatch, tmp_path):
+def test_gguf_is_served_by_llama_cpp_from_the_disk(agent, monkeypatch, tmp_path):
+    models = tmp_path / "models"
+    snap = _snapshot(
+        models,
+        "acme/Next-GGUF",
+        [
+            "UD-IQ4_XS/Next-UD-IQ4_XS-00002-of-00002.gguf",
+            "mmproj-BF16.gguf",
+            "mmproj-F16.gguf",
+        ],
+    )
+    (snap / "UD-IQ4_XS/Next-UD-IQ4_XS-00001-of-00002.gguf").write_bytes(_gguf())
     args, env = _command(agent, monkeypatch, tmp_path, "acme/Next-GGUF:UD-IQ4_XS")
-    image = args.index("ghcr.io/ggml-org/llama.cpp:server-cuda")
+    image = next(
+        i for i, a in enumerate(args) if a.startswith("ghcr.io/ggml-org/llama.cpp:")
+    )
+    inside = "/root/.cache/huggingface/hub/models--acme--Next-GGUF/snapshots/a"
     assert args[image + 1 : image + 5] == [
-        "-hf",
-        "acme/Next-GGUF:UD-IQ4_XS",
+        "-m",
+        f"{inside}/UD-IQ4_XS/Next-UD-IQ4_XS-00001-of-00002.gguf",
         "--alias",
         "acme/Next-GGUF:UD-IQ4_XS",
     ]
+    # Its projector (images), F16 first.
+    assert args[args.index("--mmproj") + 1] == f"{inside}/mmproj-F16.gguf"
+    assert "-hf" not in args
     assert "--jinja" in args and "--embeddings" not in args
     assert "nvidia.com/gpu=all" in args
     assert env["LLAMA_API_KEY"] == "sk-spark-7-x"
@@ -663,11 +723,16 @@ def test_gguf_is_served_by_llama_cpp(agent, monkeypatch, tmp_path):
 
 
 def test_gguf_embeddings_answer_embeddings(agent, monkeypatch, tmp_path):
+    # The header says it pools; or, in older conversions, the name.
+    _install(tmp_path / "models", "acme/Vec-GGUF:Q8_0", gguf=_gguf("bert", "", 1))
+    args, _env = _command(agent, monkeypatch, tmp_path, "acme/Vec-GGUF:Q8_0")
+    assert args.count("--embeddings") == 1
     args, _env = _command(agent, monkeypatch, tmp_path, "acme/Embed-GGUF:Q8_0")
-    assert "--embeddings" in args
+    assert args.count("--embeddings") == 1
 
 
 def test_a_branch_is_served_by_vllm_at_that_branch(agent, monkeypatch, tmp_path):
+    _install(tmp_path / "models", "acme/model@v2", commit="b")
     args, env = _command(agent, monkeypatch, tmp_path, "acme/model@v2")
     serve = args.index("serve")
     assert args[serve + 1 : serve + 4] == [
@@ -720,10 +785,9 @@ def test_huge_weight_files_are_read_ahead_instead(agent, monkeypatch, tmp_path):
     assert args[args.index("--safetensors-load-strategy") + 1] == "prefetch"
 
 
-def test_what_is_not_downloaded_yet_is_read_ahead(agent, monkeypatch, tmp_path):
-    args, _env = _command(agent, monkeypatch, tmp_path, "acme/new")
-    assert "--load-format" not in args
-    assert args[args.index("--safetensors-load-strategy") + 1] == "prefetch"
+def test_a_model_not_installed_is_not_started(agent, monkeypatch, tmp_path):
+    with pytest.raises(StopIteration):
+        _command(agent, monkeypatch, tmp_path, "acme/new", install=False)
 
 
 def _safetensors(path, tensors):
@@ -851,20 +915,11 @@ def test_what_vllm_compiles_is_kept_on_the_machine(agent, monkeypatch, tmp_path)
     assert f"{models}:/root/.cache/huggingface" in mounts
 
 
-def test_a_downloaded_model_does_not_ask_the_hub(agent, monkeypatch, tmp_path):
-    monkeypatch.setattr(agent, "cached_models", lambda *a: ["Qwen/Qwen3-8B"])
+def test_an_installed_model_is_served_without_the_hub(agent, monkeypatch, tmp_path):
     _args, env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
     assert env["HF_HUB_OFFLINE"] == "1"
-    _args, env = _command(agent, monkeypatch, tmp_path, "acme/new")
-    assert "HF_HUB_OFFLINE" not in env
-
-
-def test_a_downloaded_gguf_does_not_ask_the_hub(agent, monkeypatch, tmp_path):
-    monkeypatch.setattr(agent, "cached_models", lambda *a: ["acme/M-GGUF:Q8_0"])
-    _args, env = _command(agent, monkeypatch, tmp_path, "acme/M-GGUF:Q8_0")
-    assert env["LLAMA_ARG_OFFLINE"] == "1"
-    _args, env = _command(agent, monkeypatch, tmp_path, "acme/M-GGUF:Q4_0")
-    assert "LLAMA_ARG_OFFLINE" not in env
+    args, _env = _command(agent, monkeypatch, tmp_path, "acme/M-GGUF:Q8_0")
+    assert "-hf" not in args and "-m" in args
 
 
 TRACEBACK = """Loading fastsafetensors checkpoint shards:   0% Completed | 0/2
@@ -906,8 +961,11 @@ def test_what_fastsafetensors_cannot_read_starts_again_plainly(
     assert agent.Agent({"SPARK_SESSIONS_ADDRESS": "10.0.0.1"}).plain == {
         "Qwen/Qwen3-8B"
     }
-    _snapshot(tmp_path, "Qwen/Qwen3-8B", ["config.json", "m.safetensors"])
-    kind, args = agent.model_command(session, "32768", str(tmp_path), fast=False)
+    _install(tmp_path, "Qwen/Qwen3-8B")
+    facts = agent.local_facts("Qwen/Qwen3-8B", str(tmp_path))
+    args = agent.model_command(
+        session, "32768", bot.runtimes[0], facts, bot.rules, str(tmp_path), fast=False
+    )["args"]
     assert "--load-format" not in args
     assert "--safetensors-load-strategy" in args
     # Once plain, a second failure is shown as it is.
@@ -982,6 +1040,7 @@ def test_a_container_docker_cannot_start_is_told(agent, monkeypatch, tmp_path):
         tmp_path,
         run=(125, "docker: Error response from daemon: no space left on device"),
     )
+    _install(tmp_path / "models", "Qwen/Qwen3-8B")
     bot.start("spark-s7-model", _session())
     bot.start("spark-s7-lab", _session())
     assert [p["kind"] for p in bot.problems] == ["start", "start"]
@@ -1182,14 +1241,11 @@ def test_problems_go_with_the_report_and_are_forgotten_once_heard(
     assert len(bot.problems) == agent.MAX_PROBLEMS - agent.PROBLEMS_PER_REPORT
 
 
-def test_a_model_server_takes_few_requests_at_once(agent, tmp_path):
-    _snapshot(tmp_path, "Qwen/Qwen3-8B", ["config.json", "m.safetensors"])
-    kind, args = agent.model_command(_session(), "32768", str(tmp_path))
-    assert kind == "vllm"
+def test_a_model_server_takes_few_requests_at_once(agent, monkeypatch, tmp_path):
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
     assert args[args.index("--max-num-seqs") + 1] == "32"
-    session = dict(_session(), model="unsloth/Qwen3-8B-GGUF:Q4_K_M")
-    kind, args = agent.model_command(session, "32768", str(tmp_path))
-    assert kind == "llama" and "--max-num-seqs" not in args
+    args, _env = _command(agent, monkeypatch, tmp_path, "unsloth/Qwen3-8B-GGUF:Q4_K_M")
+    assert "--max-num-seqs" not in args
 
 
 def test_a_lab_cannot_gain_privileges_or_fork_without_end(agent, monkeypatch, tmp_path):
@@ -1344,6 +1400,7 @@ def test_no_lab_starts_without_its_network_rules(agent, monkeypatch, tmp_path):
     assert bot.problems[-1]["kind"] == "agent"
     assert "no iptables" in bot.problems[-1]["summary"]
     # A model server needs no such rules.
+    _install(tmp_path / "models", "Qwen/Qwen3-8B")
     bot.start("spark-s7-model", _session())
     assert any(a and a[0] == "run" for a in seen)
 
@@ -1470,127 +1527,181 @@ def test_a_failed_check_says_why(agent):
     assert agent.last_words(alone) == alone.strip()
 
 
+INKLING_CONFIG = {
+    "architectures": ["Inkling2LoopForConditionalGeneration"],
+    "model_type": "inkling2_loop",
+}
+#: What the two vLLM images serve (a part): the usual one does not know
+#: Inkling 2 yet, the newer one does.
+CAPS = {
+    "vllm": {
+        "version": "0.29",
+        "architectures": ["Qwen3ForCausalLM"],
+        "model_types": ["qwen3"],
+    },
+    "vllm-next": {
+        "version": "0.34",
+        "architectures": ["Inkling2LoopForConditionalGeneration", "Qwen3ForCausalLM"],
+        "model_types": ["inkling2_loop", "qwen3"],
+    },
+    "llama": {
+        "version": "b13258",
+        "architectures": ["qwen3", "qwen4"],
+        "pre_tokenizers": ["qwen2", "qwen4"],
+    },
+}
+
+
 def _inkling(tmp_path, root=None):
     snap = _snapshot(
         root or tmp_path,
         "thinkingmachines/Inkling-2-Mini",
         ["model-00001-of-00001.safetensors", "mtp.safetensors"],
     )
-    (snap / "config.json").write_text(json.dumps({"model_type": "inkling2_loop"}))
+    (snap / "config.json").write_text(json.dumps(INKLING_CONFIG))
     return snap
 
 
-def test_inkling_2_goes_to_the_newer_vllm_with_its_parsers(agent, tmp_path):
-    _inkling(tmp_path)
-    root = str(tmp_path)
-    assert agent.config_model_type("thinkingmachines/Inkling-2-Mini", root) == (
-        "inkling2_loop"
-    )
-    session = _session(model="thinkingmachines/Inkling-2-Mini")
-    kind, args = agent.model_command(session, "32768", root)
-    assert kind == "vllm-next"
-    assert args[:3] == ["vllm", "serve", "thinkingmachines/Inkling-2-Mini"]
-    assert args[args.index("--reasoning-parser") + 1] == "inkling"
-    assert args[args.index("--tool-call-parser") + 1] == "inkling"
-    assert "--enable-auto-tool-choice" in args
-    # A config.json that says nothing, or none: the usual vLLM.
-    _snapshot(tmp_path, "Qwen/Qwen3-8B", ["config.json", "m.safetensors"])
-    assert agent.model_command(_session(), "32768", root)[0] == "vllm"
-    assert agent.config_model_type("nobody/nothing", root) == ""
-    # What the agent found out (the Hub, for a model not here) wins.
-    kind, _args = agent.model_command(
-        _session(model="acme/new"), "32768", root, model_type="inkling2"
-    )
-    assert kind == "vllm-next"
-
-
-def test_the_newer_vllm_runs_from_its_own_image_and_cache(agent, monkeypatch, tmp_path):
+def test_inkling_2_goes_to_the_runtime_that_knows_it_with_its_parsers(
+    agent, monkeypatch, tmp_path
+):
     _inkling(tmp_path, tmp_path / "models")
     args, env = _command(
-        agent, monkeypatch, tmp_path, "thinkingmachines/Inkling-2-Mini"
+        agent, monkeypatch, tmp_path, "thinkingmachines/Inkling-2-Mini", caps=CAPS
     )
-    image = args.index("vllm/vllm-openai:nightly")
+    image = next(i for i, a in enumerate(args) if a.startswith("vllm/vllm-openai:"))
     # Its image's entrypoint is ``vllm serve``: the agent's ``vllm`` instead.
     assert args[args.index("--entrypoint") + 1] == "vllm"
     assert args[image + 1 : image + 3] == ["serve", "thinkingmachines/Inkling-2-Mini"]
+    assert args[args.index("--reasoning-parser") + 1] == "inkling"
+    assert args[args.index("--tool-call-parser") + 1] == "inkling"
+    assert "--enable-auto-tool-choice" in args
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
     assert f"{tmp_path}/models/compile-cache/next/vllm:/root/.cache/vllm" in mounts
     assert env["VLLM_API_KEY"] == "sk-spark-7-x"
-    # The usual models, as before.
-    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B")
-    image = args.index("nvcr.io/nvidia/vllm:26.09-py3")
+    # The usual models, on the usual image, as before.
+    args, _env = _command(agent, monkeypatch, tmp_path, "Qwen/Qwen3-8B", caps=CAPS)
+    image = next(i for i, a in enumerate(args) if a.startswith("nvcr.io/nvidia/vllm:"))
     assert "--entrypoint" not in args
     assert args[image + 1 : image + 3] == ["vllm", "serve"]
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
     assert f"{tmp_path}/models/compile-cache/vllm:/root/.cache/vllm" in mounts
 
 
-def test_the_newer_image_can_be_set(agent, monkeypatch, tmp_path):
-    bot = agent.Agent({"SPARK_SESSIONS_VLLM_NEXT_IMAGE": "vllm/vllm-openai:v0.35.0"})
-    assert bot.vllm_next_image == "vllm/vllm-openai:v0.35.0"
+def test_a_model_no_runtime_can_serve_fails_at_once_saying_why(
+    agent, monkeypatch, tmp_path
+):
+    bot = _bot(agent, monkeypatch, tmp_path)
+    bot.caps = dict(CAPS)
+    _install(tmp_path / "models", "acme/Odd-GGUF:Q4_K_M", gguf=_gguf("qwen9", "qwen9"))
+    session = _session(model="acme/Odd-GGUF:Q4_K_M")
+    bot.start("spark-s7-model", session)
+    out = bot.report(session, {})
+    assert out["model"] == "failed"
+    assert "does not know the architecture 'qwen9'" in out["detail"]
+    assert [p["kind"] for p in bot.problems] == ["unsupported"]
+    # A known architecture with a pre-tokenizer the build does not know.
+    _install(tmp_path / "models", "acme/New-GGUF:Q8_0", gguf=_gguf("qwen4", "qwen5"))
+    facts = agent.local_facts("acme/New-GGUF:Q8_0", str(tmp_path / "models"))
+    runtime, why = agent.modelspec.choose(bot.runtimes_now(), facts)
+    assert runtime is None and "pre-tokenizer 'qwen5'" in why
 
 
-def test_a_model_not_here_is_looked_up_on_the_hub_once(agent, monkeypatch, tmp_path):
-    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
-    monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
-    asked = []
-
-    def hub(name, token=""):
-        asked.append((name, token))
-        return {"thinkingmachines/Inkling-2-Mini": "inkling2_loop"}.get(name, "")
-
-    monkeypatch.setattr(agent, "hub_model_type", hub)
-    bot = agent.Agent({"HF_TOKEN": "hf_x"})
-    assert bot.model_type("thinkingmachines/Inkling-2-Mini") == "inkling2_loop"
-    assert bot.model_type("thinkingmachines/Inkling-2-Mini") == "inkling2_loop"
-    assert asked == [("thinkingmachines/Inkling-2-Mini", "hf_x")]
-    # What the Hub could not say is asked again next time; GGUF never.
-    assert bot.model_type("acme/none") == ""
-    assert bot.model_type("acme/none") == ""
-    assert bot.model_type("unsloth/X-GGUF:Q4_K_M") == ""
-    assert [a[0] for a in asked].count("acme/none") == 2
-    assert "unsloth/X-GGUF:Q4_K_M" not in [a[0] for a in asked]
-    # Downloaded: its config.json, no Hub.
-    _inkling(tmp_path, tmp_path / "models")
-    asked.clear()
-    bot.hub_types.clear()
-    assert bot.model_type("thinkingmachines/Inkling-2-Mini") == "inkling2_loop"
-    assert asked == []
-
-
-def test_the_hub_says_the_model_type(agent, monkeypatch):
-    monkeypatch.undo()
-    seen = []
-
-    class Answer:
-        def __init__(self, body):
-            self.body = body
-
-        def read(self, n):
-            return self.body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    def urlopen(req, timeout):
-        seen.append((req.full_url, req.get_header("Authorization")))
-        return Answer(b'{"model_type": "inkling2_loop"}')
-
-    monkeypatch.setattr(agent.urllib.request, "urlopen", urlopen)
-    assert agent.hub_model_type("acme/m@dev", "hf_x") == "inkling2_loop"
-    assert seen == [
-        ("https://huggingface.co/acme/m/resolve/dev/config.json", "Bearer hf_x")
+def test_what_a_runtime_serves_unknown_yet_does_not_stop_a_model(agent):
+    facts = {"format": "gguf", "gguf_arch": "qwen4", "pre_tokenizer": "qwen4"}
+    runtimes = [
+        {"name": "vllm", "family": "vllm", "serves": "safetensors"},
+        {"name": "llama", "family": "llama", "serves": "gguf"},
     ]
-    assert agent.hub_model_type("acme/m-GGUF:Q4_K_M") == ""
+    runtime, why = agent.modelspec.choose(runtimes, facts)
+    assert runtime["name"] == "llama" and why == ""
 
-    def down(req, timeout):
-        raise agent.urllib.error.URLError("no network")
 
-    monkeypatch.setattr(agent.urllib.request, "urlopen", down)
-    assert agent.hub_model_type("acme/m") == ""
+def test_an_image_can_be_set_in_place_of_the_pinned_one(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    bot = agent.Agent({"SPARK_SESSIONS_VLLM_NEXT_IMAGE": "vllm/vllm-openai:v0.35.0"})
+    assert bot.image("vllm-next") == "vllm/vllm-openai:v0.35.0"
+    # The rest stay pinned by digest.
+    assert "@sha256:" in bot.image("vllm") and "@sha256:" in bot.image("llama")
+
+
+def test_the_runtimes_are_data(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    data = tmp_path / "runtimes.json"
+    data.write_text(
+        json.dumps(
+            {
+                "runtimes": [
+                    {
+                        "name": "llama",
+                        "family": "llama",
+                        "serves": "gguf",
+                        "image": "x/llama:1",
+                    }
+                ],
+                "rules": [
+                    {
+                        "family": "llama",
+                        "when": {"files": "chat.jinja"},
+                        "args": ["--chat-template-file", "x"],
+                    }
+                ],
+            }
+        )
+    )
+    bot = agent.Agent({"SPARK_SESSIONS_RUNTIMES": str(data)})
+    assert [r["name"] for r in bot.runtimes] == ["llama"]
+    assert bot.rules[0]["args"][0] == "--chat-template-file"
+
+
+def test_what_each_image_serves_is_read_once_per_image(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    probed = []
+    monkeypatch.setattr(agent, "docker", lambda *a, **k: (0, "sha256:" + a[-1][-8:]))
+    monkeypatch.setitem(
+        agent.PROBES, "vllm", lambda image: probed.append(image) or {"version": "v"}
+    )
+    monkeypatch.setitem(
+        agent.PROBES, "llama", lambda image: probed.append(image) or {"version": "l"}
+    )
+    bot = agent.Agent({})
+    bot.probe_all()
+    assert len(probed) == 3 and bot.caps["llama"] == {"version": "l"}
+    again = agent.Agent({})
+    again.probe_all()
+    assert len(probed) == 3 and again.caps == bot.caps
+    # The portal hears the capabilities once, and then only the versions.
+    first = bot.runtime_report()
+    assert all("capabilities" in r for r in first)
+    for r in first:
+        bot.caps_sent[r["name"]] = (
+            agent._fingerprint(r["capabilities"]),
+            time.monotonic(),
+        )
+    assert not any("capabilities" in r for r in bot.runtime_report())
+    assert [r["version"] for r in bot.runtime_report()] == ["v", "v", "l"]
+    # Half an hour later, again (in case the portal lost them).
+    for name, (sent, when) in list(bot.caps_sent.items()):
+        bot.caps_sent[name] = (sent, when - agent.CAPS_AGAIN - 1)
+    assert all("capabilities" in r for r in bot.runtime_report())
+
+
+def test_llama_cpp_capabilities_come_from_its_sources(agent):
+    arch = (
+        "static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {\n"
+        '    { LLM_ARCH_LLAMA,  "llama"  },\n'
+        '    { LLM_ARCH_QWEN4,  "qwen4"  },\n'
+        '    { LLM_ARCH_UNKNOWN, "(unknown)" },\n'
+        "};\n"
+    )
+    vocab = 'if (tokenizer_pre == "qwen2") {} else if (\n tokenizer_pre == "qwen4") {}'
+    caps = agent.modelspec.llama_capabilities(arch, vocab)
+    assert caps == {
+        "architectures": ["llama", "qwen4"],
+        "pre_tokenizers": ["qwen2", "qwen4"],
+    }
+    with pytest.raises(ValueError):
+        agent.modelspec.llama_capabilities("", vocab)
 
 
 def test_only_the_files_the_index_names_are_rewritten(agent, tmp_path):
@@ -1646,12 +1757,18 @@ def test_a_model_without_its_weights_is_not_downloaded(agent, tmp_path):
     assert agent.cached_models(str(tmp_path)) == ["acme/whole"]
 
 
-def test_a_model_downloaded_only_in_part_starts_online(agent, monkeypatch, tmp_path):
+def test_a_model_downloaded_only_in_part_waits_for_its_install(
+    agent, monkeypatch, tmp_path
+):
     _snapshot(tmp_path / "models", "thinkingmachines/Inkling-2-Mini", ["config.json"])
-    _args, env = _command(
-        agent, monkeypatch, tmp_path, "thinkingmachines/Inkling-2-Mini"
-    )
-    assert "HF_HUB_OFFLINE" not in env
+    with pytest.raises(StopIteration):
+        _command(
+            agent,
+            monkeypatch,
+            tmp_path,
+            "thinkingmachines/Inkling-2-Mini",
+            install=False,
+        )
 
 
 # -- a group's data, read only -------------------------------------------------
@@ -2039,3 +2156,326 @@ def test_what_a_helper_reads_is_kept_short_and_printable(agent):
             return "ready\x1b", "x" * 500 + "\n"
 
     assert agent.helper_state(Loud, "", True) == ("ready", "x" * 300)
+
+
+# -- installing models, and copying them between the machines ------------------
+
+
+def _hub_layout(root, repo, files, commit="c" * 40):
+    """A model as the Hub's downloads leave it: its files in blobs/ under
+    their hash, the snapshot's links to them, the ref."""
+    import hashlib
+
+    base = root / "hub" / ("models--" + repo.replace("/", "--"))
+    snap = base / "snapshots" / commit
+    (base / "blobs").mkdir(parents=True, exist_ok=True)
+    for rel, raw in files.items():
+        blob = hashlib.sha256(raw).hexdigest()
+        (base / "blobs" / blob).write_bytes(raw)
+        (snap / rel).parent.mkdir(parents=True, exist_ok=True)
+        (snap / rel).symlink_to(
+            os.path.relpath(base / "blobs" / blob, (snap / rel).parent)
+        )
+    (base / "refs").mkdir(exist_ok=True)
+    (base / "refs" / "main").write_text(commit)
+    return snap
+
+
+QWEN_FILES = {
+    "config.json": json.dumps(
+        {"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}
+    ).encode(),
+    "model.safetensors": b"W" * 5000,
+    "tokenizer.json": b"{}",
+}
+
+
+def test_a_model_is_copied_whole_and_checked(agent, tmp_path):
+    there, here = tmp_path / "there", tmp_path / "here"
+    _hub_layout(there, "Qwen/Qwen3-8B", QWEN_FILES)
+    manifest = agent.peer_manifest("Qwen/Qwen3-8B", str(there))
+    assert manifest["commit"] == "c" * 40
+    assert {f["path"] for f in manifest["files"]} == set(QWEN_FILES)
+    assert all(len(f["blob"]) == 64 for f in manifest["files"])
+    snap = there / "hub" / "models--Qwen--Qwen3-8B" / "snapshots" / ("c" * 40)
+    moved = []
+    agent.copy_from_peer(
+        manifest, lambda rel: open(snap / rel, "rb"), str(here), moved.append
+    )
+    assert sum(moved) == sum(len(v) for v in QWEN_FILES.values())
+    assert agent.cached_models(str(here)) == ["Qwen/Qwen3-8B"]
+    assert agent.local_facts("Qwen/Qwen3-8B", str(here))["architectures"] == [
+        "Qwen3ForCausalLM"
+    ]
+    # Copied again: what is here whole is not sent again.
+    agent.copy_from_peer(manifest, lambda rel: pytest.fail("sent again"), str(here))
+
+
+def test_a_damaged_file_is_not_kept(agent, tmp_path):
+    import io
+
+    there, here = tmp_path / "there", tmp_path / "here"
+    _hub_layout(there, "Qwen/Qwen3-8B", QWEN_FILES)
+    manifest = agent.peer_manifest("Qwen/Qwen3-8B", str(there))
+
+    def damaged(rel):
+        return io.BytesIO(b"X" * len(QWEN_FILES[rel]))
+
+    with pytest.raises(OSError, match="damaged"):
+        agent.copy_from_peer(manifest, damaged, str(here))
+    base = here / "hub" / "models--Qwen--Qwen3-8B"
+    assert not list((base / "blobs").iterdir())
+    assert not (base / "refs" / "main").exists()
+    assert agent.cached_models(str(here)) == []
+
+
+def test_a_manifest_cannot_write_outside_the_cache(agent, tmp_path):
+    import io
+
+    for bad in (
+        {
+            "repo": "Qwen/Qwen3-8B",
+            "commit": "c" * 40,
+            "files": [{"path": "../../x", "blob": "", "size": 1}],
+        },
+        {"repo": "../x", "commit": "c" * 40, "files": []},
+        {"repo": "Qwen/Qwen3-8B", "commit": "../x", "files": []},
+        {"repo": "Qwen/Qwen3-8B", "commit": "c" * 40, "revision": "../x", "files": []},
+        {
+            "repo": "Qwen/Qwen3-8B",
+            "commit": "c" * 40,
+            "files": [{"path": "a", "blob": "../../b", "size": 1}],
+        },
+    ):
+        with pytest.raises(OSError):
+            agent.copy_from_peer(bad, lambda rel: io.BytesIO(b"x"), str(tmp_path))
+    assert not (tmp_path.parent / "x").exists()
+
+
+def test_the_other_machine_is_served_the_models_with_the_token(
+    agent, monkeypatch, tmp_path
+):
+    there, here = tmp_path / "there", tmp_path / "here"
+    _hub_layout(there, "Qwen/Qwen3-8B", QWEN_FILES)
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path / "root"))
+    monkeypatch.setattr(agent, "MODELS", str(there))
+    serving = agent.Agent(
+        {
+            "SPARK_AGENT_TOKEN": "tok",
+            "SPARK_SESSIONS_LINK": "127.0.0.1",
+            "SPARK_SESSIONS_PEER_PORT": "0",
+        }
+    )
+    server = serving.serve_peers()
+    try:
+        port = server.server_address[1]
+        asking = agent.Agent(
+            {
+                "SPARK_AGENT_TOKEN": "tok",
+                "SPARK_SESSIONS_PEERS": "127.0.0.1",
+                "SPARK_SESSIONS_PEER_PORT": str(port),
+            }
+        )
+        manifest = asking.peer_get("127.0.0.1", "/v1/model", "Qwen/Qwen3-8B")
+        assert manifest["repo"] == "Qwen/Qwen3-8B"
+        assert asking.peer_get("127.0.0.1", "/v1/model", "acme/none") is None
+        agent.copy_from_peer(
+            manifest,
+            lambda rel: asking.peer_open("127.0.0.1", "Qwen/Qwen3-8B", rel),
+            str(here),
+        )
+        assert agent.cached_models(str(here)) == ["Qwen/Qwen3-8B"]
+        # Without the token, nothing; nor files the model does not list.
+        stranger = agent.Agent(
+            {"SPARK_AGENT_TOKEN": "nope", "SPARK_SESSIONS_PEER_PORT": str(port)}
+        )
+        with pytest.raises(agent.urllib.error.HTTPError) as e:
+            stranger.peer_get("127.0.0.1", "/v1/model", "Qwen/Qwen3-8B")
+        assert e.value.code == 401
+        with pytest.raises(agent.urllib.error.HTTPError) as e:
+            asking.peer_open("127.0.0.1", "Qwen/Qwen3-8B", "../../../etc/passwd")
+        assert e.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _installer_bot(agent, monkeypatch, tmp_path, env=None):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path / "root"))
+    monkeypatch.setattr(agent, "MODELS", str(tmp_path / "models"))
+    # A disk with room (the test machine's may have less than the spare).
+    monkeypatch.setattr(
+        agent.shutil, "disk_usage", lambda path: type("U", (), {"free": 2**50})()
+    )
+    (tmp_path / "models").mkdir(exist_ok=True)
+    bot = agent.Agent({"SPARK_AGENT_TOKEN": "tok", **(env or {})})
+    bot.caps = dict(CAPS)
+    return bot
+
+
+def test_the_models_of_the_sessions_are_installed_first(agent, monkeypatch, tmp_path):
+    bot = _installer_bot(agent, monkeypatch, tmp_path)
+    _install(tmp_path / "models", "acme/here")
+    began = []
+
+    class Thread:
+        def __init__(self, target, args, daemon):
+            self.args = args
+
+        def start(self):
+            began.append(self.args[0])
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(agent.threading, "Thread", Thread)
+    bot.installer.want(["acme/now"], ["acme/here", "acme/later", "acme/now", "../bad"])
+    assert bot.installer.order == ["acme/now", "acme/here", "acme/later"]
+    bot.installer.tick()
+    assert began == ["acme/now"]
+    # One at a time.
+    bot.installer.tick()
+    assert began == ["acme/now"]
+
+
+def test_a_model_is_copied_from_the_other_machine_before_the_hub(
+    agent, monkeypatch, tmp_path
+):
+    bot = _installer_bot(
+        agent, monkeypatch, tmp_path, {"SPARK_SESSIONS_PEERS": "10.100.80.1"}
+    )
+    there = tmp_path / "there"
+    snap = _hub_layout(there, "Qwen/Qwen3-8B", QWEN_FILES)
+    manifest = agent.peer_manifest("Qwen/Qwen3-8B", str(there))
+    monkeypatch.setattr(bot, "peer_get", lambda peer, path, name: manifest)
+    monkeypatch.setattr(
+        bot, "peer_open", lambda peer, name, rel: open(snap / rel, "rb")
+    )
+    monkeypatch.setattr(
+        agent.modelspec, "facts_on_hub", lambda *a, **k: pytest.fail("asked the Hub")
+    )
+    bot.installer.install("Qwen/Qwen3-8B")
+    assert agent.cached_models(str(tmp_path / "models")) == ["Qwen/Qwen3-8B"]
+    assert bot.installer.report() == {}
+    assert bot.problems == []
+
+
+def test_a_model_no_runtime_here_can_serve_is_not_downloaded(
+    agent, monkeypatch, tmp_path
+):
+    bot = _installer_bot(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        agent.modelspec,
+        "facts_on_hub",
+        lambda *a, **k: {
+            "name": "acme/Odd-GGUF:Q4_K_M",
+            "format": "gguf",
+            "gguf_arch": "qwen9",
+            "pre_tokenizer": "",
+            "bytes": 10,
+        },
+    )
+    monkeypatch.setattr(
+        agent.subprocess, "Popen", lambda *a, **k: pytest.fail("downloaded")
+    )
+    bot.installer.install("acme/Odd-GGUF:Q4_K_M")
+    state = bot.installer.report()["acme/odd-gguf:q4_k_m"]
+    assert state["state"] == "unsupported"
+    assert "qwen9" in state["error"]
+    assert [p["kind"] for p in bot.problems] == ["unsupported"]
+    # A session waiting for it is told at once.
+    out = bot.report(_session(model="acme/Odd-GGUF:Q4_K_M"), {})
+    assert out["model"] == "failed" and "qwen9" in out["detail"]
+
+
+def test_a_failed_install_is_tried_again_later(agent, monkeypatch, tmp_path):
+    bot = _installer_bot(agent, monkeypatch, tmp_path)
+
+    def down(*a, **k):
+        raise OSError("the Hub is down")
+
+    monkeypatch.setattr(agent.modelspec, "facts_on_hub", down)
+    bot.installer.install("acme/m")
+    state = bot.installer.states["acme/m"]
+    assert state["state"] == "failed" and state["tries"] == 1
+    assert state["after"] - time.monotonic() > agent.INSTALL_RETRY[0] - 5
+    assert [p["kind"] for p in bot.problems] == ["install"]
+    bot.installer.want(["acme/m"], [])
+    bot.installer.tick()
+    assert bot.installer.thread is None
+
+
+def test_no_install_fills_the_disk(agent, monkeypatch, tmp_path):
+    bot = _installer_bot(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        agent.shutil, "disk_usage", lambda path: type("U", (), {"free": 120 * 2**30})()
+    )
+    with pytest.raises(OSError, match="no room"):
+        bot.installer.room("acme/m", 30 * 2**30)
+    bot.installer.room("acme/m", 10 * 2**30)
+
+
+def test_a_session_waiting_for_its_model_sees_the_install(agent, monkeypatch, tmp_path):
+    bot = _installer_bot(agent, monkeypatch, tmp_path)
+    bot.installer.states["qwen/qwen3-8b"] = {
+        "state": "copying",
+        "done": 6 * 2**30,
+        "total": 16 * 2**30,
+        "source": "machine 10.100.80.1",
+        "began": time.monotonic() - 20,
+    }
+    out = bot.report(_session(), {})
+    assert out["model"] == "starting"
+    assert out["progress"] == 37
+    assert out["detail"] == (
+        "installing the model from machine 10.100.80.1: 6.0 of 16.0 GiB"
+    )
+    assert 25 <= out["eta"] <= 40
+
+
+def test_a_model_is_started_once_installed(agent, monkeypatch, tmp_path):
+    bot = _installer_bot(agent, monkeypatch, tmp_path)
+    started = []
+    monkeypatch.setattr(agent, "present", lambda: {})
+    monkeypatch.setattr(bot, "talk", lambda reports: ([_session()], ["acme/other"]))
+    monkeypatch.setattr(bot, "start", lambda name, session: started.append(name))
+    monkeypatch.setattr(bot, "tidy", lambda ids: None)
+    monkeypatch.setattr(bot.installer, "tick", lambda here=None: None)
+    monkeypatch.setattr(bot, "report", lambda session, containers: {})
+    bot.cycle([])
+    assert "spark-s7-model" not in started
+    assert bot.installer.order == ["Qwen/Qwen3-8B", "acme/other"]
+    _install(tmp_path / "models", "Qwen/Qwen3-8B")
+    bot.cycle([])
+    assert "spark-s7-model" in started
+
+
+def test_the_portal_hears_the_runtimes_and_the_installs(agent, monkeypatch, tmp_path):
+    bot = _installer_bot(agent, monkeypatch, tmp_path)
+    bot.url = "http://p/sessions/api/node/1"
+    sent = []
+
+    class Answer:
+        def read(self):
+            return json.dumps({"sessions": [], "models": ["acme/a"]}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout):
+        sent.append(json.loads(req.data))
+        return Answer()
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", urlopen)
+    bot.installer.states["acme/a"] = {"state": "failed", "error": "no room", "tries": 1}
+    assert bot.talk([]) == ([], ["acme/a"])
+    runtimes = {r["name"]: r for r in sent[0]["runtimes"]}
+    assert runtimes["vllm-next"]["capabilities"] == CAPS["vllm-next"]
+    assert runtimes["llama"]["version"] == "b13258"
+    assert sent[0]["installing"] == {"acme/a": {"state": "failed", "error": "no room"}}
+    bot.next_cache = 0
+    bot.talk([])
+    assert not any("capabilities" in r for r in sent[1]["runtimes"])

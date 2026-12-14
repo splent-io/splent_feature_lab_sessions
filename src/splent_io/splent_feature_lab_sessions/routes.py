@@ -30,8 +30,11 @@ from splent_io.splent_feature_lab_sessions.services import (
     incidents,
     is_embedding,
     models_on,
+    desired_models,
     record_cache,
     record_images,
+    record_installs,
+    record_runtimes,
     record_start_times,
     record_incidents,
     review_incidents,
@@ -44,7 +47,9 @@ from splent_io.splent_feature_lab_sessions.services import (
 
 sessions = service_proxy("LabSessionService")
 
-MAX_BODY = 64 * 1024
+#: An agent's report: its sessions and, now and then, its runtimes with
+#: what each can serve (some tens of KB each).
+MAX_BODY = 512 * 1024
 
 
 def _helpers():
@@ -354,6 +359,10 @@ def agent(node):
             record_cache(node, payload.get("cached"), payload.get("sizes"))
         if isinstance(payload, dict) and "images" in payload:
             record_images(node, payload.get("images"))
+        if isinstance(payload, dict) and "runtimes" in payload:
+            record_runtimes(node, payload.get("runtimes"))
+        if isinstance(payload, dict) and "installing" in payload:
+            record_installs(node, payload.get("installing"))
         if isinstance(payload, dict) and "start_times" in payload:
             record_start_times(
                 node,
@@ -365,7 +374,8 @@ def agent(node):
             sessions.record_saved(node, payload.get("saved"))
         if isinstance(payload, dict) and payload.get("problems"):
             record_incidents(node, payload.get("problems"))
-    return _no_store(jsonify(sessions=sessions.wanted(node)))
+    # And the models it should have on its disk (those of every machine).
+    return _no_store(jsonify(sessions=sessions.wanted(node), models=desired_models()))
 
 
 # -- admin -------------------------------------------------------------------

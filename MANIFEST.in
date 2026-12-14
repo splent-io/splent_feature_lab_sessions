@@ -37,3 +37,7 @@ recursive-include src/splent_io/splent_feature_lab_sessions/translations *.mo *.
 
 # Alembic migration config and scripts
 recursive-include src/splent_io/splent_feature_lab_sessions/migrations *.py *.ini *.mako
+
+# The machines' agent: what install.sh copies beside spark_sessions.py (the
+# runtimes as data) and the installer itself, so a built package has them.
+recursive-include src/splent_io/splent_feature_lab_sessions/agent *.json *.sh *.service

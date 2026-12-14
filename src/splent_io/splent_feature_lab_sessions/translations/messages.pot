@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-26 21:06+0000\n"
+"POT-Creation-Date: 2026-12-14 11:23+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,23 +17,23 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: src/splent_io/splent_feature_lab_sessions/__init__.py:57
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:63
 msgid "My space"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/__init__.py:60
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:66
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:3
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:6
 msgid "My sessions"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/__init__.py:70
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:76
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:3
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:38
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:42
 msgid "Incidents"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/__init__.py:82
+#: src/splent_io/splent_feature_lab_sessions/__init__.py:88
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:3
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:22
 msgid "Usage"
@@ -124,22 +124,22 @@ msgstr ""
 msgid "vLLM for newer models"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:158
+#: src/splent_io/splent_feature_lab_sessions/routes.py:163
 msgid "It could not start now. Pick another time; the files stay in storage."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:165
+#: src/splent_io/splent_feature_lab_sessions/routes.py:170
 #, python-format
 msgid ""
 "Booking on %(where)s awaiting approval: it starts with the files of "
 "session %(num)s once approved."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:234
+#: src/splent_io/splent_feature_lab_sessions/routes.py:239
 msgid "Nothing to search for."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/routes.py:264
+#: src/splent_io/splent_feature_lab_sessions/routes.py:269
 msgid "No file."
 msgstr ""
 
@@ -164,66 +164,78 @@ msgstr ""
 msgid "The booking ends now. Your files are kept in storage/past-sessions/."
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:26
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:27
 msgid "Model failed"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:27
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:28
 msgid "Slow load"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:28
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:29
 msgid "Did not start"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:29
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:30
 msgid "Not saved"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:30
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:31
 msgid "Not rewritten"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:31
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:32
 msgid "Agent"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:32
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:33
 msgid "Mining"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:33
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:34
 msgid "GPU flat out"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:42
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:35
+msgid "No runtime for it"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:36
+msgid "Not installed"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:37
+msgid "Runtime"
+msgstr ""
+
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:46
 msgid "Mark all as reviewed"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:51
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:55
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:21
 msgid "When"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:52
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:56
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:12
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/list.html:20
 msgid "Machine"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:53
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:57
 msgid "Type"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:54
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:58
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:40
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
 msgid "Person"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:55
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:59
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:60
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:96
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/chat.html:177
@@ -232,15 +244,15 @@ msgstr ""
 msgid "Model"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:56
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:60
 msgid "What happened"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:69
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:73
 msgid "Log"
 msgstr ""
 
-#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:78
+#: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_incidents.html:82
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:52
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:70
 #: src/splent_io/splent_feature_lab_sessions/templates/lab_sessions/admin_usage.html:107

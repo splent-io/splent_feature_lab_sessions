@@ -42,6 +42,12 @@ def init_feature(app):
         from splent_io.splent_feature_lab_sessions.services import start_estimates
 
         registry.register_start_estimator(start_estimates)
+    if hasattr(registry, "register_model_nodes"):
+        # A model is booked only where a runtime can serve it (what each
+        # machine's runtimes know, as its agent read them from the images).
+        from splent_io.splent_feature_lab_sessions.services import servable_nodes
+
+        registry.register_model_nodes(servable_nodes)
     if hasattr(registry, "register_memory_floor"):
         # A notebook that is on gets less memory only down to what it uses.
         from splent_io.splent_feature_lab_sessions.services import memory_floor

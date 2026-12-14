@@ -56,9 +56,18 @@ def machine_images(node):
     """``<dt>``/``<dd>`` rows with the images ``node`` runs sessions with."""
     if not _signed_in():
         return ""
-    from splent_io.splent_feature_lab_sessions.services import images_of
+    from splent_io.splent_feature_lab_sessions.services import images_of, runtimes_of
 
-    rows = [(_image_label(i.kind), i.image) for i in images_of(node)]
+    images = images_of(node)
+    runtimes = runtimes_of(node)
+    if runtimes:
+        # The model servers with the version each image says it is.
+        from splent_io.splent_feature_lab_sessions.agent import modelspec
+
+        rows = [(_image_label(i.kind), i.image) for i in images if i.kind == "lab"]
+        rows += [(modelspec.label_of(r), r["image"]) for r in runtimes]
+    else:
+        rows = [(_image_label(i.kind), i.image) for i in images]
     if not rows:
         return ""
     return render_template("lab_sessions/_machine_images.html", rows=rows)

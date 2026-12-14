@@ -8,11 +8,24 @@ that should be running on this machine. For each one it keeps two
 containers, labelled ``spark.session=<id>``:
 
 * ``spark-s<id>-model``: the booked model's server (model bookings only),
-  with the booking's API key and the shared model cache
-  /var/lib/spark-models: vLLM, with a share of the GPU memory matching the
-  booking, for ``org/model`` and ``org/model@branch``; llama.cpp's
-  llama-server for GGUF quantisations, ``org/repo-GGUF:QUANT``. Both
-  answer the same OpenAI API on the same port.
+  with the booking's API key, on the model as installed in the shared
+  cache /var/lib/spark-models. Which server is not decided here by name:
+  runtimes.json, beside this file, lists the runtimes (vLLM, llama.cpp:
+  images pinned by digest) and the options some models need, as data; the
+  agent reads from each image what it can serve (its capabilities) and
+  runs a model on the first that can (modelspec.py, also beside this file,
+  shared with the portal). A model no runtime here can serve fails at once,
+  saying why, before anything is downloaded. All answer the same OpenAI
+  API on the same port.
+
+Models are installed before they are served, and on every machine: the
+portal sends the models it wants on the disks (those booked, and those any
+machine has), and the agent installs them one at a time, the ones a session
+waits for first: copied from another machine that has them, over the
+machines' own link (SPARK_SESSIONS_LINK, this machine's address on it, and
+SPARK_SESSIONS_PEERS, the others'), or else downloaded from the Hugging
+Face Hub. The agent serves its installed models to the other machines on
+that link (SPARK_SESSIONS_PEER_PORT, default 18765), with the agent token.
 * ``spark-s<id>-lab``: JupyterLab for the owner, as the owner's uid, at
   ``/console/<id>/``. ~/storage is the owner's folder in /warehouse/home (it
   stays), ~/models-readonly the shared cache; the rest of the home lives
@@ -41,9 +54,9 @@ reached.
 Configuration: /etc/spark-agent.env (SPARK_AGENT_NODE, SPARK_AGENT_URL,
 SPARK_AGENT_TOKEN, shared with spark-agent) and /etc/spark-sessions.env
 (SPARK_SESSIONS_ADDRESS and, optionally, HF_TOKEN for gated models,
-SPARK_SESSIONS_MAX_MODEL_LEN, the images (SPARK_SESSIONS_VLLM_IMAGE,
-SPARK_SESSIONS_VLLM_NEXT_IMAGE for the models the first cannot serve yet,
-SPARK_SESSIONS_LLAMA_IMAGE, SPARK_SESSIONS_LAB_IMAGE), SPARK_SESSIONS_TZ, default
+SPARK_SESSIONS_MAX_MODEL_LEN, the images (SPARK_SESSIONS_LAB_IMAGE, and
+in place of a runtime's pinned one the variable runtimes.json names for
+it), SPARK_SESSIONS_TZ, default
 Europe/Madrid: the clock the containers show), SPARK_SESSIONS_SHARED_ROOTS
 (the folders under which a group's data may be, comma separated: what the
 portal asks to share is mounted read only in ~/groups only if it is an
@@ -55,6 +68,9 @@ folder, default /opt/spark-sessions/helpers). Secrets reach the
 containers through 0600 env files, never through the command line.
 """
 
+import hashlib
+import hmac
+import http.server
 import importlib.util
 import json
 import os
@@ -70,10 +86,11 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "1.19.0"
+VERSION = "2.0.0"
 ROOT = "/var/lib/spark-sessions"
 MODELS = "/var/lib/spark-models"
 STORAGE = "/warehouse/home"
@@ -138,24 +155,27 @@ PREFIX = re.compile(r"^\((?:APIServer|EngineCore)[^)]*\)\s*")
 # -- pure parts (tested) ----------------------------------------------------
 
 
-#: A booked model: ``org/model``, ``org/model@branch`` or
-#: ``org/repo-GGUF:QUANT`` (the portal checks it before it gets here).
-NAME = re.compile(
-    r"^(?P<repo>[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,95})"
-    r"(?::(?P<quant>[\w.-]{1,60})|@(?P<revision>[\w.-]{1,100}))?$"
-)
-SPLIT = re.compile(r"-(\d{5})-of-(\d{5})$", re.I)
-QUANT_AT_END = re.compile(r"(?:UD-)?(?:I?Q\d\w*|TQ\d\w*|MXFP4\w*|BF16|F16|F32)$", re.I)
-WEIGHTS = (".safetensors", ".bin", ".pt")
+def _beside(name):
+    """A module that ships beside this file: in /opt/spark-sessions on the
+    machines, in the agent's folder of the portal's feature."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def split_name(name):
-    """(repo, GGUF quantisation, branch) of a booked model; the last two
-    empty when it has none."""
-    m = NAME.match(name or "")
-    if not m:
-        return name or "", "", ""
-    return m["repo"], m["quant"] or "", m["revision"] or ""
+#: What a model is and which runtime can serve it (shared with the portal).
+modelspec = _beside("modelspec")
+#: The runtimes and the rules, as data.
+RUNTIMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtimes.json")
+
+NAME = modelspec.NAME
+SPLIT = modelspec.SPLIT
+QUANT_AT_END = modelspec.QUANT_AT_END
+WEIGHTS = modelspec.WEIGHTS
+split_name = modelspec.split_name
+gguf_tag = modelspec.gguf_tag
 
 
 def repo_dir(repo, root=MODELS):
@@ -191,40 +211,13 @@ def files_in(folder):
     return sorted(out)
 
 
-def gguf_tag(path, repo):
-    """The quantisation a GGUF file of ``repo`` belongs to, as
-    ``llama-server -hf repo:TAG`` names it; None for what is not a model
-    file. The portal works it out the same way."""
-    file = path.replace(os.sep, "/").rsplit("/", 1)[-1]
-    if not file.lower().endswith(".gguf") or "mmproj" in file.lower():
-        return None
-    stem = SPLIT.sub("", file[:-5])
-    base = re.sub(r"[-_.]gguf$", "", repo.split("/", 1)[-1], flags=re.I)
-    if stem.lower().startswith(base.lower() + "-") and len(stem) > len(base) + 1:
-        return stem[len(base) + 1 :]
-    found = QUANT_AT_END.search(stem)
-    if found:
-        return found.group(0)
-    path = path.replace(os.sep, "/")
-    return path.rsplit("/", 2)[-2] if "/" in path else stem
-
-
 def gguf_files(folder, repo):
     """{tag: [its files]} of the GGUF quantisations whose files are all
     there (every part of a split one)."""
-    groups, parts = {}, {}
-    for rel in files_in(folder):
-        tag = gguf_tag(rel, repo)
-        if not tag:
-            continue
-        groups.setdefault(tag, []).append(rel)
-        split = SPLIT.search(rel[:-5])
-        parts[tag] = int(split.group(2)) if split else 1
     return {
         tag: files
-        for tag, files in groups.items()
-        if len(files) >= parts[tag]
-        and all(os.path.exists(os.path.join(folder, f)) for f in files)
+        for tag, files in modelspec.gguf_groups(files_in(folder), repo).items()
+        if all(os.path.exists(os.path.join(folder, f)) for f in files)
     }
 
 
@@ -490,78 +483,6 @@ def snapshot_gib(name, root=MODELS):
         except OSError:
             pass
     return total / 2**30
-
-
-def serve_options(name, root=MODELS):
-    """Extra ``vllm serve`` options a downloaded model needs.
-
-    Embedding models (sentence-transformers ones bring modules.json) are
-    served by the pooling runner: they answer /v1/embeddings, not chats.
-    Mistral's own releases bring their tokenizer as tekken.json, which vLLM
-    only reads in mistral mode; their image processor fails on start, so
-    those serve text only."""
-    repo, _quant, revision = split_name(name)
-    snap = snapshot_dir(repo, revision, root)
-    try:
-        files = set(os.listdir(snap)) if snap else set()
-    except OSError:
-        return []
-    if "modules.json" in files:
-        return ["--runner", "pooling"]
-    if "tekken.json" not in files:
-        return []
-    options = ["--tokenizer-mode", "mistral"]
-    if "processor_config.json" in files:
-        options += ["--limit-mm-per-prompt", '{"image": 0}']
-    return options
-
-
-#: Models the machine's vLLM image cannot serve yet, by the model_type of
-#: their config.json, and the options each needs: they go to the newer
-#: SPARK_SESSIONS_VLLM_NEXT_IMAGE. Inkling 2 (Thinking Machines, November
-#: 2026) needs vLLM 0.35, not released yet: vLLM 26.09 stops at its first
-#: step ("1 validation error for ModelConfig"). Its thinking comes back as
-#: reasoning_content and it calls tools, as the vLLM recipe for it serves it.
-INKLING = [
-    "--reasoning-parser",
-    "inkling",
-    "--tool-call-parser",
-    "inkling",
-    "--enable-auto-tool-choice",
-]
-NEXT_VLLM = {"inkling2": INKLING, "inkling2_loop": INKLING, "inkling2_model": INKLING}
-HUB = "https://huggingface.co"
-
-
-def config_model_type(name, root=MODELS):
-    """The model_type in a downloaded model's config.json ("" when there is
-    none to read)."""
-    repo, quant, revision = split_name(name)
-    snap = snapshot_dir(repo, revision, root)
-    if quant or not snap:
-        return ""
-    try:
-        with open(os.path.join(snap, "config.json")) as fh:
-            return str(json.load(fh).get("model_type") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
-def hub_model_type(name, token="", timeout=5):
-    """The model_type in the config.json of a model not downloaded yet, as
-    the Hugging Face Hub has it ("" when it cannot be read)."""
-    repo, quant, revision = split_name(name)
-    if quant:
-        return ""
-    req = urllib.request.Request(
-        f"{HUB}/{repo}/resolve/{revision or 'main'}/config.json",
-        headers={"Authorization": f"Bearer {token}"} if token else {},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
-            return str(json.loads(res.read(2**20)).get("model_type") or "")
-    except (urllib.error.URLError, OSError, ValueError, AttributeError):
-        return ""
 
 
 #: Requests a model server takes at once: a booking is one person (and the
@@ -901,42 +822,21 @@ def stale_reshards(root=MODELS):
     return out
 
 
-def model_command(session, max_len, root=MODELS, fast=True, model_type=None):
-    """(which image, the arguments after it) of a session's model server.
+def inside(path, root=MODELS):
+    """Where ``path``, under the models' folder, is seen from a model server."""
+    return "/root/.cache/huggingface/" + os.path.relpath(path, root)
 
-    GGUF goes to llama-server (the image's entrypoint), which downloads into
-    the same Hugging Face cache and takes the key from LLAMA_API_KEY; every
-    layer on the GPU, the template of the model (--jinja) so that thinking
-    comes back as reasoning_content, as vLLM's does. The rest goes to
-    vLLM, on the branch booked when there is one. On the GB10's shared
+
+def _vllm_server(session, max_len, runtime, facts, rules, root, fast):
+    """vLLM, on the branch booked when there is one. On the GB10's shared
     memory vLLM's usual loader copies the weights at about 140 MB/s (a
     minute and a half for 14 GiB): they are read with fastsafetensors (a
-    couple of seconds) when the model is here with files of a sensible
-    size, or rewritten in pieces of one, and ``fast`` is on; else read
-    ahead into the page cache first. A model whose ``model_type`` (its
-    config.json's, read here when not given) is in NEXT_VLLM goes to the
-    newer vLLM ("vllm-next"), with the options it needs."""
+    couple of seconds) when the files are of a sensible size, or rewritten
+    in pieces of one, and ``fast`` is on; else read ahead into the page
+    cache first. What vLLM compiles for the GB10 is kept on the machine, a
+    folder per runtime (each builds with its own versions of everything)."""
     name = session["model"]
-    repo, quant, revision = split_name(name)
-    if quant:
-        args = [
-            "-hf",
-            f"{repo}:{quant}",
-            "--alias",
-            name,
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8000",
-            "--jinja",
-            "-ngl",
-            "999",
-            "-c",
-            str(max_len),
-        ]
-        if "embed" in name.lower():
-            args.append("--embeddings")
-        return "llama", args
+    repo, _quant, revision = split_name(name)
     shard = largest_shard_gib(name, root)
     pieces = (
         resharded_dir(name, root) if fast and (shard or 0) > BIG_SHARD_GIB else None
@@ -944,7 +844,7 @@ def model_command(session, max_len, root=MODELS, fast=True, model_type=None):
     args = [
         "vllm",
         "serve",
-        "/root/.cache/huggingface/" + os.path.relpath(pieces, root) if pieces else repo,
+        inside(pieces, root) if pieces else repo,
         "--served-model-name",
         name,
         "--gpu-memory-utilization",
@@ -960,12 +860,353 @@ def model_command(session, max_len, root=MODELS, fast=True, model_type=None):
         args += ["--load-format", "fastsafetensors"]
     else:
         args += ["--safetensors-load-strategy", "prefetch"]
-    args += serve_options(name, root)
-    if model_type is None:
-        model_type = config_model_type(name, root)
-    if model_type in NEXT_VLLM:
-        return "vllm-next", args + NEXT_VLLM[model_type]
-    return "vllm", args
+    args += modelspec.extra_args(rules, runtime, facts)
+    cache = runtime.get("compile_cache") or "compile-cache"
+    mounts = ["-v", f"{root}:/root/.cache/huggingface"]
+    for folder_name, path in COMPILE_CACHES:
+        mounts += ["-v", f"{root}/{cache}/{folder_name}:{path}"]
+    # Installed already: no asking the Hub about every file (and no
+    # waiting on it when it is slow or down).
+    return {
+        "args": args,
+        "mounts": mounts,
+        "key": "VLLM_API_KEY",
+        "env": {"HF_HUB_OFFLINE": "1"},
+    }
+
+
+def _llama_server(session, max_len, runtime, facts, rules, root, fast):
+    """llama.cpp's llama-server (the image's entrypoint), on the files of
+    the quantisation as installed, and its projector when the repo has one
+    (images): every layer on the GPU, the model's own template (--jinja) so
+    that thinking comes back as reasoning_content, as vLLM's does. The
+    image's CUDA compiles its kernels for the GB10 on the first request
+    (half a minute): kept on the shared disk, the next servers find them
+    done."""
+    name = session["model"]
+    repo, _quant, _revision = split_name(name)
+    snap = snapshot_dir(repo, "", root) or ""
+    args = [
+        "-m",
+        f"{inside(snap, root)}/{facts['main']}",
+        "--alias",
+        name,
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--jinja",
+        "-ngl",
+        "999",
+        "-c",
+        str(max_len),
+    ]
+    if facts.get("mmproj") and os.path.exists(os.path.join(snap, facts["mmproj"])):
+        args += ["--mmproj", f"{inside(snap, root)}/{facts['mmproj']}"]
+    args += modelspec.extra_args(rules, runtime, facts)
+    return {
+        "args": args,
+        "mounts": ["-v", f"{root}:/root/.cache/huggingface"],
+        "key": "LLAMA_API_KEY",
+        "env": {
+            "HF_HOME": "/root/.cache/huggingface",
+            "CUDA_CACHE_PATH": "/root/.cache/huggingface/cuda-cache",
+            "CUDA_CACHE_MAXSIZE": "4294967296",
+        },
+    }
+
+
+#: How a runtime of each family is started: one way per family, the same
+#: for every model it serves (what a model needs more comes from the rules).
+SERVERS = {"vllm": _vllm_server, "llama": _llama_server}
+
+
+def model_command(session, max_len, runtime, facts, rules=(), root=MODELS, fast=True):
+    """How to start a session's model server on ``runtime``, for the model
+    of ``facts`` (read from its installed files): {"runtime", "image",
+    "entry" (docker's options for the entrypoint), "args" (after the image),
+    "mounts", "key" (the variable its API key goes in), "env"}."""
+    spec = SERVERS[runtime["family"]](
+        session, max_len, runtime, facts, list(rules), root, fast
+    )
+    entry = []
+    if runtime.get("entrypoint"):
+        # The image begins with its own program (vLLM's, ``vllm serve``):
+        # the agent's command takes its place.
+        entry = ["--entrypoint", spec["args"][0]]
+        spec["args"] = spec["args"][1:]
+    return {
+        **spec,
+        "runtime": runtime["name"],
+        "image": runtime["image"],
+        "entry": entry,
+    }
+
+
+# -- installing models ---------------------------------------------------------
+
+#: Room the models' disk keeps free after an install, at least (GiB).
+INSTALL_SPARE_GIB = 100
+#: Seconds an install may go without a byte more before it is given up.
+INSTALL_STALL = 15 * 60
+#: Seconds before installing again what failed: after the first failure,
+#: the second, and from then on.
+INSTALL_RETRY = (600, 1800, 3600)
+#: Where the agent serves its installed models to the other machines.
+PEER_PORT = 18765
+COPY_CHUNK = 16 * 2**20
+BLOB = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
+REF = re.compile(r"^[\w.-]{1,100}$")
+#: What the agent runs in a vLLM image (it has huggingface_hub) to download
+#: a model's files from the Hub into the cache: exactly those the facts
+#: list, at the branch booked.
+HUB_DOWNLOAD = """
+import json, sys
+from huggingface_hub import snapshot_download
+a = json.loads(sys.argv[1])
+print(snapshot_download(repo_id=a["repo"], revision=a["revision"],
+                        allow_patterns=a["files"], max_workers=8))
+"""
+
+
+def installed(name, root=MODELS, here=None):
+    """Whether model ``name`` is all on this machine's disk, as
+    cached_models lists them (``here``, when already listed)."""
+    here = cached_models(root) if here is None else here
+    return name.lower() in {n.lower() for n in here}
+
+
+def local_facts(name, root=MODELS):
+    """The facts of a model on this machine's disk, from its files; None
+    when it is not here or they cannot be read."""
+    repo, _quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
+    if not snap:
+        return None
+    try:
+        return modelspec.facts_on_disk(name, snap)
+    except (OSError, ValueError, LookupError):
+        return None
+
+
+def glob_escape(path):
+    """A file's path as an fnmatch pattern that matches it alone."""
+    return re.sub(r"([*?\[])", r"[\1]", path)
+
+
+def blob_bytes(repo, root=MODELS):
+    """Bytes in a repo's blobs folder, the files being written included."""
+    total = 0
+    try:
+        with os.scandir(os.path.join(repo_dir(repo, root), "blobs")) as entries:
+            for entry in entries:
+                try:
+                    total += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+def safe_rel(rel):
+    """Whether ``rel`` is a plain relative path (no way out of its folder)."""
+    parts = rel.replace("\\", "/").split("/")
+    return (
+        bool(rel)
+        and not rel.startswith("/")
+        and all(p not in ("", ".", "..") for p in parts)
+    )
+
+
+def peer_manifest(name, root=MODELS, here=None):
+    """What another machine needs to copy model ``name`` from this one:
+    {"name", "repo", "revision", "commit", "files": [{"path", "blob",
+    "size"}]}; None unless it is all here."""
+    if not installed(name, root, here):
+        return None
+    repo, _quant, revision = split_name(name)
+    snap = snapshot_dir(repo, revision, root)
+    facts = local_facts(name, root)
+    if not snap or facts is None:
+        return None
+    files = []
+    for rel in sorted(facts["files"]):
+        path = os.path.join(snap, rel)
+        if not os.path.isfile(path):
+            return None
+        blob = os.path.basename(os.path.realpath(path)) if os.path.islink(path) else ""
+        files.append(
+            {
+                "path": rel,
+                "blob": blob if BLOB.match(blob) else "",
+                "size": os.path.getsize(path),
+            }
+        )
+    return {
+        "name": name,
+        "repo": repo,
+        "revision": revision or "main",
+        "commit": os.path.basename(snap),
+        "files": files,
+    }
+
+
+def _digest(blob, size):
+    """What checks a file as it arrives, by its name in blobs/: the sha256
+    of a big (LFS) file, git's sha1 of a small one; None without a name."""
+    if len(blob) == 64:
+        return hashlib.sha256()
+    if len(blob) == 40:
+        digest = hashlib.sha1()
+        digest.update(b"blob %d\0" % size)
+        return digest
+    return None
+
+
+def receive(response, target, size, blob="", progress=None):
+    """Write what ``response`` sends to ``target``: aside first, checked
+    (its size, and its hash when its name is one), then renamed whole."""
+    tmp = target + ".incomplete"
+    digest = _digest(blob, size)
+    got = 0
+    try:
+        with response, open(tmp, "wb") as out:
+            while True:
+                chunk = response.read(COPY_CHUNK)
+                if not chunk:
+                    break
+                out.write(chunk)
+                got += len(chunk)
+                if digest is not None:
+                    digest.update(chunk)
+                if progress is not None:
+                    progress(len(chunk))
+        if got != size:
+            raise OSError(f"{os.path.basename(target)}: {got} bytes of {size}")
+        if digest is not None and digest.hexdigest() != blob:
+            raise OSError(f"{os.path.basename(target)} arrived damaged")
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def copy_from_peer(manifest, fetch, root=MODELS, progress=None):
+    """Copy a model another machine has into this machine's cache, in the
+    Hugging Face layout the servers read: each file into blobs/ under its
+    name there (checked as it arrives), the snapshot's links to them and,
+    last, the ref. ``fetch(path)`` opens the peer's file. A file already
+    here whole is not copied again. Raises OSError when one fails."""
+    repo, commit = manifest.get("repo", ""), manifest.get("commit", "")
+    revision = manifest.get("revision") or "main"
+    if split_name(repo)[0] != repo or not NAME.match(repo):
+        raise OSError(f"not a model: {repo!r}")
+    if not COMMIT.match(commit) or not REF.match(revision):
+        raise OSError("the other machine named its copy strangely")
+    base = repo_dir(repo, root)
+    blobs = os.path.join(base, "blobs")
+    snap = os.path.join(base, "snapshots", commit)
+    os.makedirs(blobs, exist_ok=True)
+    os.makedirs(snap, exist_ok=True)
+    for item in manifest.get("files") or []:
+        rel, size, blob = item["path"], int(item["size"]), item.get("blob") or ""
+        if not safe_rel(rel) or (blob and not BLOB.match(blob)):
+            raise OSError(f"not a file to copy: {rel!r}")
+        link = os.path.join(snap, rel)
+        target = os.path.join(blobs, blob) if blob else link
+        if not (os.path.isfile(target) and os.path.getsize(target) == size):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            receive(fetch(rel), target, size, blob, progress)
+        elif progress is not None:
+            progress(size)
+        if blob:
+            os.makedirs(os.path.dirname(link), exist_ok=True)
+            if os.path.lexists(link):
+                if os.path.realpath(link) == os.path.realpath(target):
+                    continue
+                os.unlink(link)
+            os.symlink(os.path.relpath(target, os.path.dirname(link)), link)
+    os.makedirs(os.path.join(base, "refs"), exist_ok=True)
+    tmp = os.path.join(base, "refs", f".{revision}.new")
+    with open(tmp, "w") as fh:
+        fh.write(commit)
+    os.replace(tmp, os.path.join(base, "refs", revision))
+
+
+def install_report(state, now=None):
+    """What a session waiting for its model is told while it installs: the
+    share done, the seconds left (at the speed so far) and a line."""
+    now = time.monotonic() if now is None else now
+    done, total = int(state.get("done") or 0), int(state.get("total") or 0)
+    out = {"detail": "installing the model"}
+    if total > 0:
+        out["progress"] = min(int(99 * done / total), 99)
+        out["detail"] = (
+            f"installing the model from {state.get('source') or 'the Hub'}: "
+            f"{done / GIB:.1f} of {total / GIB:.1f} GiB"
+        )
+        elapsed = now - float(state.get("began") or now)
+        if done > 0 and elapsed > 5:
+            out["eta"] = int((total - done) / (done / elapsed))
+    return out
+
+
+# -- what a runtime can serve ----------------------------------------------------
+
+
+def probe_vllm(image):
+    """What a vLLM image serves, asked to the image itself."""
+    code, out = docker(
+        "run",
+        "--rm",
+        "--entrypoint",
+        "python3",
+        image,
+        "-c",
+        modelspec.VLLM_PROBE,
+        timeout=900,
+    )
+    lines = [line for line in out.splitlines() if line.startswith("{")]
+    if code != 0 or not lines:
+        raise OSError(last_words(out) or f"docker run exited {code}")
+    return json.loads(lines[-1])
+
+
+def probe_llama(image):
+    """What a llama.cpp image serves, from the sources of the commit its
+    labels say it was built from."""
+    code, out = docker("image", "inspect", "--format", "{{json .Config.Labels}}", image)
+    try:
+        labels = json.loads(out) if code == 0 else {}
+    except ValueError:
+        labels = {}
+    revision = str((labels or {}).get("org.opencontainers.image.revision") or "")
+    if not re.fullmatch(r"[0-9a-f]{7,40}", revision):
+        raise OSError("the image does not say which llama.cpp commit it is")
+
+    def source(file):
+        url = modelspec.LLAMA_SOURCES.format(rev=revision, file=file)
+        with urllib.request.urlopen(url, timeout=30) as res:
+            return res.read().decode("utf-8", "replace")
+
+    caps = modelspec.llama_capabilities(
+        source("llama-arch.cpp"), source("llama-vocab.cpp")
+    )
+    caps["version"] = str(
+        labels.get("org.opencontainers.image.version") or revision[:10]
+    )
+    return caps
+
+
+#: How the capabilities of an image of each family are read.
+PROBES = {"vllm": probe_vllm, "llama": probe_llama}
+#: Seconds after which the portal hears a runtime's capabilities again.
+CAPS_AGAIN = 1800
 
 
 #: A traceback through fastsafetensors' loader (not its warnings).
@@ -1158,6 +1399,10 @@ def fast_load_failed(log_text):
 #: the weights.
 GUESS_BASE = 90
 GUESS_PER_GIB = 1.5
+
+
+def _fingerprint(value):
+    return hashlib.sha1(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def keep(path, data):
@@ -1669,6 +1914,329 @@ def write_env(path, values):
                 fh.write(f"{k}={v}\n")
 
 
+class Installer:
+    """Puts the models the portal wants on this machine's disk, one at a
+    time and the ones a session waits for first: copied from another machine
+    that has the model, over the machines' own link, or else downloaded from
+    the Hub. Before downloading, it checks a runtime here can serve the
+    model: one none can is not downloaded at all. What fails is tried again
+    later (INSTALL_RETRY), and the admin hears of it."""
+
+    def __init__(self, agent):
+        self.agent = agent
+        self.lock = threading.Lock()
+        #: By lowercase name: state (copying, downloading, failed,
+        #: unsupported), done and total bytes, source, error, tries, after.
+        self.states = {}
+        self.order = []
+        self.thread = None
+        self.current = None
+
+    def want(self, urgent, rest):
+        """The models wanted here, ``urgent`` (sessions on now) first."""
+        seen, order = set(), []
+        for name in list(urgent) + list(rest):
+            if isinstance(name, str) and NAME.match(name) and name.lower() not in seen:
+                seen.add(name.lower())
+                order.append(name)
+        with self.lock:
+            self.order = order[:500]
+
+    def busy(self):
+        return self.thread is not None and self.thread.is_alive()
+
+    def state(self, name):
+        with self.lock:
+            state = dict(self.states.get(name.lower()) or {})
+        if state.get("state") == "downloading":
+            got = blob_bytes(split_name(name)[0], MODELS) - state.get("baseline", 0)
+            state["done"] = max(0, min(got, state.get("total") or got))
+        return state
+
+    def report(self):
+        """What is being installed or could not be, for the portal."""
+        with self.lock:
+            names = list(self.states)
+        out = {}
+        for key in names:
+            state = self.state(key)
+            out[key] = {
+                k: state.get(k)
+                for k in ("state", "done", "total", "source", "error")
+                if state.get(k) not in (None, "")
+            }
+        return out
+
+    def tick(self, here=None, now=None):
+        """Begin installing the next model wanted and not here, unless one is
+        being installed."""
+        if self.busy():
+            return
+        now = time.monotonic() if now is None else now
+        here = {n.lower() for n in (cached_models(MODELS) if here is None else here)}
+        with self.lock:
+            for key in [k for k in self.states if k in here]:
+                del self.states[key]
+            order = list(self.order)
+        for name in order:
+            key = name.lower()
+            if key in here:
+                continue
+            with self.lock:
+                state = self.states.get(key) or {}
+            if state.get("state") in ("failed", "unsupported") and now < state.get(
+                "after", 0
+            ):
+                continue
+            self.current = name
+            self.thread = threading.Thread(
+                target=self.install, args=(name,), daemon=True
+            )
+            self.thread.start()
+            return
+
+    def _set(self, name, **values):
+        with self.lock:
+            state = self.states.setdefault(name.lower(), {})
+            state.update(values)
+
+    def _add(self, name):
+        def progress(n):
+            with self.lock:
+                state = self.states.setdefault(name.lower(), {})
+                state["done"] = state.get("done", 0) + n
+
+        return progress
+
+    def install(self, name):
+        with self.lock:
+            tries = (self.states.get(name.lower()) or {}).get("tries", 0)
+        began = time.monotonic()
+        self._set(
+            name,
+            state="checking",
+            done=0,
+            total=0,
+            source="",
+            error="",
+            tries=tries,
+            began=began,
+        )
+        try:
+            if not self.from_peers(name):
+                self.from_hub(name)
+            if not installed(name, MODELS):
+                raise OSError("its files are not all there after installing it")
+            log(f"spark-sessions: {name} installed in {time.monotonic() - began:.0f}s")
+            with self.lock:
+                self.states.pop(name.lower(), None)
+        except Unsupported as e:
+            self._set(
+                name,
+                state="unsupported",
+                error=str(e)[:300],
+                after=time.monotonic() + INSTALL_RETRY[-1],
+            )
+            log(f"spark-sessions: {name} is not installed: {e}")
+            self.agent.problem("unsupported", f"{name}: {e}", model=name)
+        except Exception as e:
+            wait = INSTALL_RETRY[min(tries, len(INSTALL_RETRY) - 1)]
+            self._set(
+                name,
+                state="failed",
+                error=f"{e}"[:300],
+                tries=tries + 1,
+                after=time.monotonic() + wait,
+            )
+            log(f"spark-sessions: could not install {name} ({type(e).__name__}: {e})")
+            self.agent.problem(
+                "install",
+                f"{name}: {type(e).__name__}: {e}",
+                traceback.format_exc(),
+                model=name,
+            )
+        finally:
+            self.current = None
+
+    def from_peers(self, name):
+        """Copy the model from the first other machine that has it all."""
+        for peer in self.agent.peers:
+            try:
+                manifest = self.agent.peer_get(peer, "/v1/model", name)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(manifest, dict) or not manifest.get("files"):
+                continue
+            total = sum(int(f.get("size") or 0) for f in manifest["files"])
+            self.room(split_name(name)[0], total)
+            self._set(
+                name,
+                state="copying",
+                source=f"machine {peer}",
+                total=total,
+                began=time.monotonic(),
+                done=0,
+            )
+            copy_from_peer(
+                manifest,
+                lambda rel: self.agent.peer_open(peer, name, rel),
+                MODELS,
+                self._add(name),
+            )
+            return True
+        return False
+
+    def from_hub(self, name):
+        facts = modelspec.facts_on_hub(name, self.agent.hf_token)
+        runtime, why = modelspec.choose(self.agent.runtimes_now(), facts)
+        if runtime is None:
+            raise Unsupported(why)
+        repo, _quant, revision = split_name(name)
+        self.room(repo, facts["bytes"])
+        image = next(
+            (r["image"] for r in self.agent.runtimes if r.get("family") == "vllm"), ""
+        )
+        if not image:
+            raise OSError("no image here to download with")
+        os.makedirs(ROOT, mode=0o711, exist_ok=True)
+        env_file = os.path.join(ROOT, "install.env")
+        write_env(
+            env_file,
+            {
+                "HF_TOKEN": self.agent.hf_token,
+                "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+                "HF_HUB_DISABLE_TELEMETRY": "1",
+            },
+        )
+        baseline = blob_bytes(repo, MODELS)
+        self._set(
+            name,
+            state="downloading",
+            source="the Hub",
+            total=facts["bytes"],
+            baseline=baseline,
+            began=time.monotonic(),
+            done=0,
+        )
+        container = "spark-install-" + hashlib.sha1(name.encode()).hexdigest()[:12]
+        payload = {
+            "repo": repo,
+            "revision": revision or "main",
+            "files": [glob_escape(f) for f in sorted(facts["files"])],
+        }
+        args = [
+            "docker",
+            "run",
+            "--rm",
+            "--name",
+            container,
+            "--env-file",
+            env_file,
+            "-v",
+            f"{MODELS}:/root/.cache/huggingface",
+            "--entrypoint",
+            "python3",
+            image,
+            "-c",
+            HUB_DOWNLOAD,
+            json.dumps(payload),
+        ]
+        docker("rm", "-f", container)
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        last, moved = baseline, time.monotonic()
+        while proc.poll() is None:
+            time.sleep(5)
+            now_bytes = blob_bytes(repo, MODELS)
+            if now_bytes != last:
+                last, moved = now_bytes, time.monotonic()
+            elif time.monotonic() - moved > INSTALL_STALL:
+                docker("rm", "-f", container)
+                proc.wait(timeout=60)
+                raise OSError(f"the download stopped for {INSTALL_STALL // 60} minutes")
+        out = proc.stdout.read() if proc.stdout else ""
+        if proc.returncode != 0:
+            raise OSError(last_words(out) or f"the download exited {proc.returncode}")
+
+    def room(self, repo, total):
+        """Refuse an install that would leave the disk with less than
+        INSTALL_SPARE_GIB free."""
+        try:
+            free = shutil.disk_usage(MODELS).free
+        except OSError:
+            return
+        need = max(total - blob_bytes(repo, MODELS), 0) + INSTALL_SPARE_GIB * GIB
+        if free < need:
+            raise OSError(
+                f"no room: {need / GIB:.0f} GiB needed, {free / GIB:.0f} GiB free"
+            )
+
+
+class Unsupported(Exception):
+    """No runtime here can serve the model: the reason is the message."""
+
+
+class PeerHandler(http.server.BaseHTTPRequestHandler):
+    """The installed models, for the other machines to copy (GET only, with
+    the agent token): /v1/model?name= says what to copy (404 when the model
+    is not all here) and /v1/file?name=&path= sends one of its files."""
+
+    agent = None
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, body=b"", kind="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        token = self.agent.token if self.agent else ""
+        scheme, _, given = self.headers.get("Authorization", "").partition(" ")
+        if (
+            not token
+            or scheme.lower() != "bearer"
+            or not hmac.compare_digest(given.strip().encode(), token.encode())
+        ):
+            return self._send(401)
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        name = (query.get("name") or [""])[0]
+        manifest = peer_manifest(name, MODELS) if NAME.match(name) else None
+        if manifest is None:
+            return self._send(404)
+        if url.path == "/v1/model":
+            return self._send(200, json.dumps(manifest).encode())
+        if url.path != "/v1/file":
+            return self._send(404)
+        rel = (query.get("path") or [""])[0]
+        item = next((f for f in manifest["files"] if f["path"] == rel), None)
+        if item is None:
+            return self._send(404)
+        repo, _quant, revision = split_name(name)
+        path = os.path.join(snapshot_dir(repo, revision, MODELS) or "", rel)
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            self.wfile.flush()
+            sent = 0
+            while sent < size:
+                n = os.sendfile(
+                    self.connection.fileno(), fh.fileno(), sent, size - sent
+                )
+                if n == 0:
+                    break
+                sent += n
+
+
 class Agent:
     def __init__(self, env):
         self.node = int(env.get("SPARK_AGENT_NODE", "0") or 0)
@@ -1681,18 +2249,38 @@ class Agent:
         self.max_len = env.get("SPARK_SESSIONS_MAX_MODEL_LEN", "32768")
         # The images run in UTC; people read the time in Madrid.
         self.tz = env.get("SPARK_SESSIONS_TZ", "Europe/Madrid")
-        self.vllm_image = env.get(
-            "SPARK_SESSIONS_VLLM_IMAGE", "nvcr.io/nvidia/vllm:26.09-py3"
+        #: The model servers and the options some models need (data), and
+        #: what each server's image can serve, read from it (by runtime name).
+        self.runtimes, self.rules = modelspec.load_runtimes(
+            env.get("SPARK_SESSIONS_RUNTIMES") or RUNTIMES, env
         )
-        #: For the models the usual one cannot serve yet (NEXT_VLLM).
-        self.vllm_next_image = env.get(
-            "SPARK_SESSIONS_VLLM_NEXT_IMAGE", "vllm/vllm-openai:nightly"
-        )
-        #: The model_type of models not downloaded yet, as the Hub said.
-        self.hub_types = {}
-        self.llama_image = env.get(
-            "SPARK_SESSIONS_LLAMA_IMAGE", "ghcr.io/ggml-org/llama.cpp:server-cuda"
-        )
+        self.caps = {}
+        self.caps_file = os.path.join(ROOT, "capabilities.json")
+        try:
+            with open(self.caps_file) as fh:
+                self.caps_by_image = dict(json.load(fh))
+        except (OSError, ValueError, TypeError):
+            self.caps_by_image = {}
+        #: What the portal last heard of each runtime, and when: its
+        #: capabilities go again when they change, or half an hour later
+        #: (in case the portal lost them).
+        self.caps_sent = {}
+        self.probing = None
+        self.next_probe = 0.0
+        #: The models the portal wants on the disks, and their installs.
+        self.desired = []
+        self.installer = Installer(self)
+        #: Sessions whose model no runtime here can serve, and why.
+        self.unsupported = {}
+        #: The machines' own link: this machine's address on it and the
+        #: others'.
+        self.link = env.get("SPARK_SESSIONS_LINK", "").strip()
+        self.peers = [
+            p.strip()
+            for p in env.get("SPARK_SESSIONS_PEERS", "").split(",")
+            if p.strip()
+        ]
+        self.peer_port = int(env.get("SPARK_SESSIONS_PEER_PORT") or PEER_PORT)
         self.lab_image = env.get(
             "SPARK_SESSIONS_LAB_IMAGE", "nvcr.io/nvidia/pytorch:26.09-py3"
         )
@@ -1729,11 +2317,10 @@ class Agent:
         self.busy_since = None
         self.busy_told = False
         self.last_told = {}
-        #: Models starting: when each container started, the most shown of
-        #: its progress (it never goes back) and whether it downloaded.
+        #: Models starting: when each container started and the most shown
+        #: of its progress (it never goes back).
         self.started_at = {}
         self.shown = {}
-        self.downloading = set()
         #: What each code lab uses now (session id to its report's fields).
         self.memory = {}
         #: Helpers (HELPERS): the modules installed, the ask each one runs
@@ -1832,12 +2419,11 @@ class Agent:
                 if gib > 0:
                     sizes[model] = round(gib, 1)
             payload["sizes"] = sizes
-            payload["images"] = {
-                "lab": self.lab_image,
-                "vllm": self.vllm_image,
-                "vllm_next": self.vllm_next_image,
-                "llama": self.llama_image,
-            }
+            payload["images"] = {"lab": self.lab_image}
+            for runtime in self.runtimes:
+                payload["images"][runtime["name"].replace("-", "_")] = runtime["image"]
+            payload["runtimes"] = self.runtime_report()
+            payload["installing"] = self.installer.report()
             self.next_cache = time.monotonic() + 60
         body = json.dumps(payload).encode()
         req = urllib.request.Request(
@@ -1851,32 +2437,139 @@ class Agent:
             },
         )
         with urllib.request.urlopen(req, timeout=8) as res:
-            answer = json.loads(res.read() or b"{}").get("sessions") or []
+            answer = json.loads(res.read() or b"{}")
         with self.lock:
             self.saved = [s for s in self.saved if s not in saved]
             self.problems = [p for p in self.problems if p not in problems]
-        return answer
+        for entry in payload.get("runtimes") or []:
+            if entry.get("capabilities"):
+                self.caps_sent[entry["name"]] = (
+                    _fingerprint(entry["capabilities"]),
+                    time.monotonic(),
+                )
+        models = answer.get("models")
+        # An older portal sends no models: the sessions' own, then.
+        return answer.get("sessions") or [], models if isinstance(
+            models, list
+        ) else None
 
     # containers
 
     def folder(self, session):
         return os.path.join(ROOT, str(int(session["id"])))
 
-    def model_type(self, model):
-        """The model_type of a booked model: from its config.json when it is
-        downloaded, else from the Hub (asked once per model); "" for GGUF
-        and when neither says."""
-        if split_name(model)[1]:
-            return ""
-        found = config_model_type(model, MODELS)
-        if found:
-            return found
-        if model not in self.hub_types:
-            found = hub_model_type(model, self.hf_token)
-            if not found:
-                return ""
-            self.hub_types[model] = found
-        return self.hub_types[model]
+    def runtimes_now(self):
+        """The runtimes, each with what its image can serve (None until it
+        has been read)."""
+        return [dict(r, capabilities=self.caps.get(r["name"])) for r in self.runtimes]
+
+    def image(self, name):
+        return next((r["image"] for r in self.runtimes if r["name"] == name), "")
+
+    def probe(self):
+        """Read, in the background, what each runtime's image can serve:
+        once per image (kept on the disk by image id), and again an hour
+        later in case an image changed."""
+        if self.probing and self.probing.is_alive():
+            return
+        if time.monotonic() < self.next_probe:
+            return
+        self.next_probe = time.monotonic() + 3600
+        self.probing = threading.Thread(target=self.probe_all, daemon=True)
+        self.probing.start()
+
+    def probe_all(self):
+        for runtime in self.runtimes:
+            name, image = runtime["name"], runtime["image"]
+            try:
+                code, image_id = docker(
+                    "image", "inspect", "--format", "{{.Id}}", image
+                )
+                if code != 0:
+                    log(f"spark-sessions: pulling {image}")
+                    code, out = docker("pull", image, timeout=3 * 3600)
+                    if code != 0:
+                        raise OSError(last_words(out) or "docker pull failed")
+                    code, image_id = docker(
+                        "image", "inspect", "--format", "{{.Id}}", image
+                    )
+                image_id = image_id.strip()
+                caps = self.caps_by_image.get(image_id)
+                if not caps:
+                    probe = PROBES.get(runtime.get("family"))
+                    if probe is None:
+                        continue
+                    caps = probe(image)
+                    self.caps_by_image[image_id] = caps
+                    keep(self.caps_file, self.caps_by_image)
+                    log(f"spark-sessions: {name} {caps.get('version', '')} read")
+                self.caps[name] = caps
+            except Exception as e:
+                log(f"spark-sessions: could not read what {name} serves ({e})")
+                self.problem(
+                    "runtime",
+                    f"{name}: {type(e).__name__}: {e}",
+                    traceback.format_exc(),
+                )
+
+    def runtime_report(self):
+        """The runtimes for the portal: their capabilities when they changed
+        since it last heard them, or it heard them CAPS_AGAIN ago."""
+        out = []
+        for runtime in self.runtimes_now():
+            caps = runtime.get("capabilities")
+            entry = {
+                k: runtime.get(k)
+                for k in ("name", "label", "family", "serves", "image")
+            }
+            entry["version"] = (caps or {}).get("version")
+            sent, when = self.caps_sent.get(runtime["name"]) or ("", 0.0)
+            if caps and (
+                sent != _fingerprint(caps) or time.monotonic() - when > CAPS_AGAIN
+            ):
+                entry["capabilities"] = caps
+            out.append(entry)
+        return out
+
+    # the other machines
+
+    def peer_url(self, peer, path, name, rel=None):
+        query = {"name": name}
+        if rel is not None:
+            query["path"] = rel
+        host = f"[{peer}]" if ":" in peer else peer
+        return f"http://{host}:{self.peer_port}{path}?{urllib.parse.urlencode(query)}"
+
+    def peer_open(self, peer, name, rel=None, path="/v1/file", timeout=60):
+        req = urllib.request.Request(
+            self.peer_url(peer, path, name, rel),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    def peer_get(self, peer, path, name):
+        """What another machine answers about a model (None when it does
+        not have it)."""
+        try:
+            with self.peer_open(peer, name, path=path, timeout=10) as res:
+                return json.loads(res.read(8 * 2**20))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+
+    def serve_peers(self):
+        """Serve the installed models to the other machines, on the link."""
+        if not self.link:
+            return None
+        handler = type("Handler", (PeerHandler,), {"agent": self})
+        server = http.server.ThreadingHTTPServer((self.link, self.peer_port), handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        log(
+            f"spark-sessions: models served to the other machines on {self.link}:{self.peer_port}"
+        )
+        return server
 
     def start(self, name, session):
         sid = int(session["id"])
@@ -1901,47 +2594,28 @@ class Agent:
         if name.endswith("-model"):
             env_file = os.path.join(folder, "model.env")
             model = session["model"]
-            kind, command = model_command(
+            facts = local_facts(model, MODELS)
+            if facts is None:
+                # It is started once installed (cycle); here only by mistake.
+                log(f"spark-sessions: {model} is not installed, {name} waits")
+                return
+            runtime, why = modelspec.choose(self.runtimes_now(), facts)
+            if runtime is None:
+                self.refuse(session, why)
+                return
+            spec = model_command(
                 session,
                 self.max_len,
+                runtime,
+                facts,
+                self.rules,
                 MODELS,
                 fast=model not in self.plain,
-                model_type=self.model_type(model),
             )
-            secrets = {"HF_TOKEN": self.hf_token, "TZ": self.tz}
-            mounts = ["-v", f"{MODELS}:/root/.cache/huggingface"]
-            if kind == "llama":
-                # The image's CUDA compiles its kernels for the GB10 on the
-                # first request (half a minute); kept on the shared disk, the
-                # next servers find them done.
-                secrets.update(
-                    LLAMA_API_KEY=session["api_key"],
-                    HF_HOME="/root/.cache/huggingface",
-                    CUDA_CACHE_PATH="/root/.cache/huggingface/cuda-cache",
-                    CUDA_CACHE_MAXSIZE="4294967296",
-                )
-            else:
-                secrets["VLLM_API_KEY"] = session["api_key"]
-                # The newer vLLM builds with other versions of everything:
-                # its own cache.
-                cache = "compile-cache" + ("/next" if kind == "vllm-next" else "")
-                for folder_name, inside in COMPILE_CACHES:
-                    mounts += ["-v", f"{MODELS}/{cache}/{folder_name}:{inside}"]
-            # Downloaded already: no asking the Hub about every file (and no
-            # waiting on it when it is slow or down).
-            if model in cached_models(MODELS):
-                secrets[
-                    "LLAMA_ARG_OFFLINE" if kind == "llama" else "HF_HUB_OFFLINE"
-                ] = "1"
+            secrets = {"HF_TOKEN": self.hf_token, "TZ": self.tz, **spec["env"]}
+            secrets[spec["key"]] = session["api_key"]
             write_env(env_file, secrets)
-            image = {"llama": self.llama_image, "vllm-next": self.vllm_next_image}.get(
-                kind, self.vllm_image
-            )
-            # vLLM's own images begin with ``vllm serve`` (their entrypoint);
-            # NVIDIA's run the command given.
-            entry = ["--entrypoint", command[0]] if kind == "vllm-next" else []
-            if entry:
-                command = command[1:]
+            log(f"spark-sessions: {model} on {runtime['name']} ({spec['image']})")
             args = (
                 common
                 + [
@@ -1951,14 +2625,14 @@ class Agent:
                     "--env-file",
                     env_file,
                 ]
-                + mounts
-                + entry
+                + spec["mounts"]
+                + spec["entry"]
                 + [
                     "-p",
                     f"{self.address}:{int(session['model_port'])}:8000",
-                    image,
+                    spec["image"],
                 ]
-                + command
+                + spec["args"]
             )
         else:
             if not self.guard(force=True):
@@ -2079,6 +2753,14 @@ class Agent:
         else:
             log(f"spark-sessions: started {name}")
 
+    def refuse(self, session, why):
+        """No runtime here can serve the session's model: the session is
+        told why (it fails at once), and the admin too, once."""
+        sid = int(session["id"])
+        if sid not in self.unsupported:
+            self.problem("unsupported", why, session=session)
+        self.unsupported[sid] = why
+
     def remove(self, name):
         if name.endswith("-lab"):
             # Its helpers undo what they did outside the lab before it goes.
@@ -2089,7 +2771,6 @@ class Agent:
         docker("rm", "-f", name)
         self.started_at.pop(name, None)
         self.shown.pop(name, None)
-        self.downloading.discard(name)
         self.told.discard(name)
         log(f"spark-sessions: removed {name}")
 
@@ -2252,7 +2933,23 @@ class Agent:
         if session.get("model"):
             name = f"spark-s{sid}-model"
             model = containers.get(name)
-            if model and not model[1]:
+            if model is None and sid in self.unsupported:
+                out["model"] = "failed"
+                out["detail"] = self.unsupported[sid][:300]
+                return out
+            if model is None:
+                state = self.installer.state(session["model"])
+                if state.get("state") in ("failed", "unsupported"):
+                    out["model"] = "failed"
+                    out["detail"] = (state.get("error") or "it could not be installed")[
+                        :300
+                    ]
+                    return out
+                out["model"] = "starting"
+                if state:
+                    out.update(install_report(state))
+                return out
+            if not model[1]:
                 text = docker("logs", "--tail", "200", name)[1]
                 if session["model"] not in self.plain and fast_load_failed(text):
                     self.problem("slow_load", last_words(text), text, session)
@@ -2264,21 +2961,20 @@ class Agent:
                 if name not in self.told:
                     self.told.add(name)
                     self.problem("model", out["detail"], text, session)
-            elif model and self.http_ok(
+            elif self.http_ok(
                 f"http://{self.address}:{int(session['model_port'])}/health"
             ):
                 out["model"] = "ready"
                 self.learn(name, session["model"])
             else:
                 out["model"] = "starting"
-                if model:
-                    text = docker("logs", "--tail", "300", name)[1]
-                    out["detail"] = last_words("\n".join(text.splitlines()[-5:]))
-                    out.update(
-                        self.progress(
-                            name, session["model"], text, session.get("expected_start")
-                        )
+                text = docker("logs", "--tail", "300", name)[1]
+                out["detail"] = last_words("\n".join(text.splitlines()[-5:]))
+                out.update(
+                    self.progress(
+                        name, session["model"], text, session.get("expected_start")
                     )
+                )
         return out
 
     def elapsed(self, name):
@@ -2296,13 +2992,8 @@ class Agent:
         elapsed = self.elapsed(name)
         if elapsed is None:
             return {}
-        if name not in self.shown and snapshot_gib(model) == 0:
-            # Not on the disk when it began: this start downloads it.
-            self.downloading.add(name)
         expected = expected_start(model, self.timings, told=told)
-        done, step = startup_progress(text, elapsed, expected)
-        if step == "download":
-            self.downloading.add(name)
+        done, _step = startup_progress(text, elapsed, expected)
         done = max(done, self.shown.get(name, 0))
         self.shown[name] = done
         left = expected - elapsed
@@ -2326,28 +3017,25 @@ class Agent:
 
     def learn(self, name, model):
         """Once a model is up, keep how long its start took: the next start's
-        bar goes by it. A start that downloaded the model first is kept
-        apart, with the size downloaded: what a first start takes."""
+        bar goes by it. A model is installed before its server starts, so a
+        start never downloads: the first starts kept from older agents (what
+        downloading and starting took) still go to the portal."""
         if name not in self.shown:
             return
         self.shown.pop(name, None)
         elapsed = self.elapsed(name)
-        downloaded = name in self.downloading
-        self.downloading.discard(name)
         if elapsed is None or elapsed < 5:
             return
-        if downloaded:
-            self.firsts[model] = [round(elapsed), round(snapshot_gib(model), 1)]
-            keep(self.firsts_file, self.firsts)
-        else:
-            self.timings[model] = round(elapsed)
-            keep(self.timings_file, self.timings)
+        self.timings[model] = round(elapsed)
+        keep(self.timings_file, self.timings)
 
     # the loop
 
     def cycle(self, reports):
         try:
-            self.wanted = self.talk(reports)
+            self.wanted, desired = self.talk(reports)
+            if desired is not None:
+                self.desired = desired
             self.heard = True
         except Exception as e:  # keep what we had: the portal comes back
             log(f"spark-sessions: the portal did not answer ({type(e).__name__})")
@@ -2358,11 +3046,27 @@ class Agent:
         self.guard()
         remove, start = plan(wanted, containers)
         by_name = {n: s for s in wanted for n in names_of(s)}
+        here = cached_models(MODELS)
+        # The sessions' models first, then the rest the portal wants here.
+        self.installer.want(
+            [s["model"] for s in wanted if s.get("model")], self.desired
+        )
+        ids = {int(s["id"]) for s in wanted}
+        self.unsupported = {k: v for k, v in self.unsupported.items() if k in ids}
         for name in remove:
             self.remove(name)
         for name in start:
-            self.start(name, by_name[name])
-        self.tidy({int(s["id"]) for s in wanted})
+            session = by_name[name]
+            if name.endswith("-model"):
+                # A model is served once installed; one no runtime here can
+                # serve, never.
+                if int(session["id"]) in self.unsupported:
+                    continue
+                if not installed(session["model"], MODELS, here):
+                    continue
+            self.start(name, session)
+        self.installer.tick(here)
+        self.tidy(ids)
         self.split_big()
         containers = present()
         try:
@@ -2622,7 +3326,7 @@ class Agent:
         pieces of models no longer in the cache."""
         if self.splitting and self.splitting.is_alive():
             return
-        if self.shown or time.monotonic() < self.next_split:
+        if self.shown or self.installer.busy() or time.monotonic() < self.next_split:
             return
         self.next_split = time.monotonic() + 300
         for path in stale_reshards(MODELS):
@@ -2685,10 +3389,16 @@ class Agent:
         log(
             f"spark-sessions {VERSION}: node {self.node} -> {self.url} every {self.interval:g}s, on {self.address}"
         )
+        try:
+            self.serve_peers()
+        except OSError as e:
+            log(f"spark-sessions: cannot serve models on {self.link} ({e})")
+            self.problem("agent", f"cannot serve models to the other machines: {e}")
         reports = []
         while True:
             started = time.monotonic()
             try:
+                self.probe()
                 reports = self.cycle(reports)
             except Exception as e:  # keep going whatever happens
                 log(f"spark-sessions: {type(e).__name__}: {e}")
