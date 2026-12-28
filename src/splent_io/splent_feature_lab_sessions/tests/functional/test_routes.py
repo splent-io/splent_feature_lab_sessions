@@ -1775,3 +1775,22 @@ def test_the_agents_say_what_they_install(test_client):
     _say(test_client, 1, installing={})
     with test_client.application.app_context():
         assert installs_of(1) == []
+
+
+def test_the_keys_of_an_account_that_is_switched_off_stop_working(test_client):
+    """A key needs no session, so signing the account out does not stop it."""
+    ana = _user(test_client, "ana@us.es")
+    rid = _booking(test_client, ana)
+    _ready(test_client, rid)
+    with test_client.application.app_context():
+        asked = [
+            (f"/console/{rid}/api", f"token {lab_key(rid)}"),
+            ("/v1/models", f"Bearer {api_key(rid)}"),
+        ]
+    assert [_gate(test_client, *a).status_code for a in asked] == [200, 200]
+
+    with test_client.application.app_context():
+        db.session.get(User, ana).disable()
+        db.session.commit()
+
+    assert [_gate(test_client, *a).status_code for a in asked] == [403, 403]

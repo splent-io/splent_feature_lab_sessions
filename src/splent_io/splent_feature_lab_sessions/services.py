@@ -1154,9 +1154,11 @@ class LabSessionService(BaseService):
         return 404, None, None
 
     def _on_now_by_id(self, reservation_id: int):
+        """The booking that is on now, None if it is not or its owner's
+        account has been switched off: its keys stop with the account."""
         for r in self.on_now():
             if r.id == reservation_id:
-                return r
+                return None if r.user is None or r.user.is_disabled else r
         return None
 
     # -- telling the owner -------------------------------------------------
