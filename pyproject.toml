@@ -12,8 +12,7 @@ license-files = ["COPYING", "COPYING.LESSER"]
 
 dependencies = [
     "splent_framework>=1.47.0",
-    "pypdf>=5,
-    <7",
+    "pypdf>=5,<7",
 ]
 
 [tool.setuptools]
