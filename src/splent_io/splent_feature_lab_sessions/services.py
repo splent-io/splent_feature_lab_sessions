@@ -21,11 +21,12 @@ import math
 import re
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 from flask import current_app
+from splent_framework.dates import utcnow
 from splent_framework.db import db
 from splent_framework.services.BaseService import BaseService
 
@@ -321,10 +322,6 @@ def _bounded(value, low: int, high: int):
         return max(low, min(high, int(value)))
     except (TypeError, ValueError):
         return None
-
-
-def utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 #: How long what an agent said about a session holds.
