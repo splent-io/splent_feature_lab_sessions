@@ -17,7 +17,6 @@ from flask import (
 )
 from flask_babel import format_decimal, gettext as _
 from flask_login import current_user, login_required
-from splent_framework.db import db
 from splent_framework.decorators.decorators import role_required
 from splent_framework.managers.csrf_manager import exempt
 from splent_framework.roles import ADMIN_ROLES
@@ -41,6 +40,7 @@ from splent_io.splent_feature_lab_sessions.services import (
     resumed_from,
     saved_folder,
     saved_ids,
+    session_of,
     shared_folders,
     utcnow,
 )
@@ -73,20 +73,12 @@ def _no_store(response):
 
 
 def _mine_on_now(reservation_id):
-    """The signed-in person's booking ``reservation_id`` if it is on now;
-    404 when it is not theirs, the bookings page once it is over."""
-    from splent_io.splent_feature_reservations.models import Reservation
-    from splent_framework.db import db
-
-    reservation = db.session.get(Reservation, reservation_id)
-    if reservation is None or reservation.user_id != current_user.id:
+    """The signed-in person's booking ``reservation_id`` and whether it is
+    on now; 404 when it is not theirs."""
+    reservation, on = session_of(current_user, reservation_id)
+    if reservation is None:
         abort(404)
-    now = utcnow()
-    if reservation.status != "confirmed" or not (
-        reservation.start <= now < reservation.end
-    ):
-        return reservation, False
-    return reservation, True
+    return reservation, on
 
 
 @lab_sessions_bp.route("/sessions", methods=["GET"])
@@ -350,11 +342,7 @@ def agent(node):
         sessions.record(
             node, payload.get("sessions") if isinstance(payload, dict) else None
         )
-        try:
-            sessions.notify(node)
-        except Exception:
-            db.session.rollback()
-            current_app.logger.exception("could not tell the owners on %s", node)
+        sessions.notify_or_log(node)
         if isinstance(payload, dict) and "cached" in payload:
             record_cache(node, payload.get("cached"), payload.get("sizes"))
         if isinstance(payload, dict) and "images" in payload:

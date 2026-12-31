@@ -9,40 +9,25 @@ holds it, whatever share of it.
 from collections import defaultdict
 from datetime import timedelta
 
-from splent_framework.db import db
+from splent_io.splent_feature_lab_sessions.repositories import (
+    BookingRepository,
+    LabSessionRepository,
+)
 
 PERIODS = (7, 30, 90)
 
 
 def usage(days: int, now=None) -> dict:
     from splent_io.splent_feature_reservations import timeutil
-    from splent_io.splent_feature_reservations.models import (
-        CODE_LABEL,
-        CONFIRMED,
-        MODE_MODEL,
-        Reservation,
-    )
+    from splent_io.splent_feature_reservations.models import CODE_LABEL, MODE_MODEL
     from splent_io.splent_feature_reservations.services import node_names
 
-    from splent_io.splent_feature_lab_sessions.models import LabSession
     from splent_io.splent_feature_lab_sessions.services import utcnow
 
     now = now or utcnow()
     since = now - timedelta(days=days)
-    bookings = (
-        Reservation.query.filter(
-            Reservation.status == CONFIRMED,
-            Reservation.start < now,
-            Reservation.end > since,
-        )
-        .order_by(Reservation.start, Reservation.id)
-        .all()
-    )
-    used = dict(
-        db.session.query(LabSession.reservation_id, LabSession.used_at)
-        .filter(LabSession.reservation_id.in_([r.id for r in bookings] or [0]))
-        .all()
-    )
+    bookings = BookingRepository().confirmed_between(since, now)
+    used = LabSessionRepository().used_at([r.id for r in bookings] or [0])
 
     people, models, unused = {}, {}, []
     busy = defaultdict(list)

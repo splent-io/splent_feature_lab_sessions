@@ -46,7 +46,16 @@ from splent_io.splent_feature_lab_sessions.models import (
     SessionResume,
     StartTime,
 )
-from splent_io.splent_feature_lab_sessions.repositories import LabSessionRepository
+from splent_io.splent_feature_lab_sessions.repositories import (
+    BookingRepository,
+    CachedModelRepository,
+    LabIncidentRepository,
+    LabSessionRepository,
+    ModelInstallRepository,
+    NodeImageRepository,
+    NodeRuntimeRepository,
+    StartTimeRepository,
+)
 
 #: The port of a booking's model server and console on its machine: fixed by
 #: the booking, so the agent and the gateway agree without telling each other.
@@ -85,7 +94,7 @@ def record_cache(node: int, names, sizes=None) -> None:
         return
     keep = {str(n) for n in names[:500] if isinstance(n, str) and HF_NAME.match(n)}
     gib = _gib_by_name(sizes)
-    had = {row.name: row for row in CachedModel.query.filter_by(node=node)}
+    had = {row.name: row for row in CachedModelRepository().of_node(node)}
     for name, row in had.items():
         if name not in keep:
             db.session.delete(row)
@@ -104,7 +113,7 @@ def models_on(node: int) -> list[CachedModel]:
     """The models downloaded on ``node``, by name: what a code session can
     load from models-readonly."""
     try:
-        rows = CachedModel.query.filter_by(node=node).all()
+        rows = CachedModelRepository().of_node(node)
     except Exception:  # the column is not there yet (before the migration)
         db.session.rollback()
         return []
@@ -116,7 +125,7 @@ def cached_by_node(lower: bool = True) -> dict[str, list[int]]:
     machines that have it."""
     out = {}
     try:
-        rows = CachedModel.query.order_by(CachedModel.node).all()
+        rows = CachedModelRepository().in_node_order()
     except Exception:  # the table is not there yet (before the migration)
         db.session.rollback()
         return {}
@@ -149,7 +158,7 @@ def record_start_times(node: int, times, firsts=None, sizes=None) -> None:
         return
     gib = _gib_by_name(sizes)
     keep = {(n, False): s for n, s in _seconds_by_name(times).items()}
-    had = {(r.name, r.first): r for r in StartTime.query.filter_by(node=node)}
+    had = {(r.name, r.first): r for r in StartTimeRepository().of_node(node)}
     if firsts is None:  # an older agent: what it said of first starts stays
         keep.update({k: r.seconds for k, r in had.items() if k[1]})
     else:
@@ -169,7 +178,7 @@ def record_start_times(node: int, times, firsts=None, sizes=None) -> None:
 
 def _start_rows():
     try:
-        return StartTime.query.all()
+        return StartTimeRepository().of_every_node()
     except Exception:  # the table is not there yet (before the migration)
         db.session.rollback()
         return []
@@ -290,15 +299,13 @@ def saved_ids(ids) -> set[int]:
     ids = list(ids)
     if not ids:
         return set()
-    rows = _quiet(
-        lambda: SavedSession.query.filter(SavedSession.reservation_id.in_(ids)).all()
-    )
+    rows = _quiet(lambda: LabSessionRepository().saved_among(ids))
     return {row.reservation_id for row in rows or []}
 
 
 def resumed_from(reservation_id: int):
     """The session a booking continues, None if it starts afresh."""
-    row = _quiet(lambda: db.session.get(SessionResume, reservation_id))
+    row = _quiet(lambda: LabSessionRepository().resume(reservation_id))
     return row.from_id if row else None
 
 
@@ -352,7 +359,7 @@ def memory_floor(reservation):
     asks it before a booking that is on gets less): what it uses, in RAM and
     on the GPU, with some room. (None, None) while its machine has not said
     lately what it uses, so it does not get less blindly."""
-    row = db.session.get(LabSession, reservation.id)
+    row = LabSessionRepository().get_by_id(reservation.id)
     used = _used_mb(row) if _fresh(row) else None
     if used is None:
         return None, None
@@ -374,11 +381,12 @@ def record_images(node: int, images) -> None:
         if isinstance(kind, str) and IMAGE_KIND.match(kind) and text:
             kept[kind] = text[:300]
     now = utcnow()
-    for row in NodeImage.query.filter_by(node=node).all():
+    repository = NodeImageRepository()
+    for row in repository.of_node(node):
         if row.kind not in kept:
             db.session.delete(row)
     for kind, image in kept.items():
-        row = db.session.get(NodeImage, (node, kind))
+        row = repository.get_by_id((node, kind))
         if row is None:
             db.session.add(NodeImage(node=node, kind=kind, image=image, seen_at=now))
         else:
@@ -388,24 +396,12 @@ def record_images(node: int, images) -> None:
 
 def installs_of(node: int) -> list[ModelInstall]:
     """What ``node`` is installing, or could not, as its agent last said."""
-    return (
-        _quiet(
-            lambda: ModelInstall.query.filter_by(node=node)
-            .order_by(ModelInstall.name)
-            .all()
-        )
-        or []
-    )
+    return _quiet(lambda: ModelInstallRepository().in_name_order(node)) or []
 
 
 def images_of(node: int) -> list[NodeImage]:
     """The images ``node`` runs sessions with, as its agent last said."""
-    return (
-        _quiet(
-            lambda: NodeImage.query.filter_by(node=node).order_by(NodeImage.kind).all()
-        )
-        or []
-    )
+    return _quiet(lambda: NodeImageRepository().in_kind_order(node)) or []
 
 
 # -- the model servers of each machine and what they can serve -------------
@@ -445,11 +441,12 @@ def record_runtimes(node: int, runtimes) -> None:
             "capabilities": text if text and len(text) <= CAPABILITIES_MAX else None,
         }
     now = utcnow()
-    for row in NodeRuntime.query.filter_by(node=node).all():
+    repository = NodeRuntimeRepository()
+    for row in repository.of_node(node):
         if row.name not in kept:
             db.session.delete(row)
     for name, values in kept.items():
-        row = db.session.get(NodeRuntime, (node, name))
+        row = repository.get_by_id((node, name))
         if row is None:
             row = NodeRuntime(node=node, name=name)
             db.session.add(row)
@@ -465,14 +462,7 @@ def record_runtimes(node: int, runtimes) -> None:
 def runtimes_of(node: int) -> list[dict]:
     """The runtimes of ``node`` in the order its agent tries them, each as
     modelspec reads them (``capabilities``: None until known)."""
-    rows = (
-        _quiet(
-            lambda: NodeRuntime.query.filter_by(node=node)
-            .order_by(NodeRuntime.position)
-            .all()
-        )
-        or []
-    )
+    rows = _quiet(lambda: NodeRuntimeRepository().in_agent_order(node)) or []
     out = []
     for row in rows:
         try:
@@ -508,11 +498,12 @@ def record_installs(node: int, installing) -> None:
             continue
         kept[name] = state
     now = utcnow()
-    for row in ModelInstall.query.filter_by(node=node).all():
+    repository = ModelInstallRepository()
+    for row in repository.of_node(node):
         if row.name not in kept:
             db.session.delete(row)
     for name, state in kept.items():
-        row = db.session.get(ModelInstall, (node, name))
+        row = repository.get_by_id((node, name))
         if row is None:
             row = ModelInstall(node=node, name=name)
             db.session.add(row)
@@ -534,26 +525,9 @@ def desired_models(now=None) -> list[str]:
     """The models every machine should have on its disk: those of the
     bookings not over yet (the soonest first), then those any machine has,
     so that any of them can start a model without waiting for it."""
-    from splent_io.splent_feature_reservations.models import (
-        LIVE,
-        MODE_MODEL,
-        Reservation,
-    )
-
     now = now or utcnow()
-    booked = (
-        _quiet(
-            lambda: Reservation.query.filter(
-                Reservation.status.in_(LIVE),
-                Reservation.mode == MODE_MODEL,
-                Reservation.end > now,
-                Reservation.start < now + timedelta(days=PREFETCH_DAYS),
-            )
-            .order_by(Reservation.start, Reservation.id)
-            .all()
-        )
-        or []
-    )
+    until = now + timedelta(days=PREFETCH_DAYS)
+    booked = _quiet(lambda: BookingRepository().of_models_between(now, until)) or []
     out, seen = [], set()
     names = [r.model for r in booked] + sorted(
         cached_by_node(lower=False), key=str.lower
@@ -721,10 +695,10 @@ def machine_gb() -> int:
 def _storage_account(user):
     """(username, uid) of the person's folder, (None, None) without one."""
     try:
-        from splent_io.splent_feature_lab_storage.models import StorageAccount
+        from splent_io.splent_feature_lab_storage.services import LabStorageService
     except ImportError:
         return None, None
-    account = StorageAccount.query.filter_by(user_id=user.id).first()
+    account = LabStorageService().account_of(user)
     if account is None or not account.is_ready or account.uid is None:
         return None, None
     return account.username, account.uid
@@ -859,9 +833,7 @@ def session_of(user, reservation_id: int):
     """(the booking, whether it is on now) when ``user`` owns the booking
     ``reservation_id``; (None, False) otherwise. For the pages of a session
     that other features add."""
-    from splent_io.splent_feature_reservations.models import Reservation
-
-    reservation = db.session.get(Reservation, reservation_id)
+    reservation = BookingRepository().get_by_id(reservation_id)
     if reservation is None or user is None or reservation.user_id != user.id:
         return None, False
     now = utcnow()
@@ -874,23 +846,13 @@ def session_of(user, reservation_id: int):
 class LabSessionService(BaseService):
     def __init__(self):
         super().__init__(LabSessionRepository())
+        self.bookings = BookingRepository()
 
     # -- what should run --------------------------------------------------
 
     def on_now(self, now=None):
         """Confirmed bookings that are on right now, oldest first."""
-        from splent_io.splent_feature_reservations.models import CONFIRMED, Reservation
-
-        now = now or utcnow()
-        return (
-            Reservation.query.filter(
-                Reservation.status == CONFIRMED,
-                Reservation.start <= now,
-                Reservation.end > now,
-            )
-            .order_by(Reservation.start, Reservation.id)
-            .all()
-        )
+        return self.bookings.on_at(now or utcnow())
 
     def running_of(self, user, now=None):
         """The person's booking that is on now, None if there is none."""
@@ -902,19 +864,7 @@ class LabSessionService(BaseService):
     def history_of(self, user, now=None, limit=100):
         """The person's sessions, the one on now and the ones that are over,
         newest first: confirmed bookings that have started."""
-        from splent_io.splent_feature_reservations.models import CONFIRMED, Reservation
-
-        now = now or utcnow()
-        return (
-            Reservation.query.filter(
-                Reservation.user_id == user.id,
-                Reservation.status == CONFIRMED,
-                Reservation.start <= now,
-            )
-            .order_by(Reservation.start.desc(), Reservation.id.desc())
-            .limit(limit)
-            .all()
-        )
+        return self.bookings.started_of(user.id, now or utcnow(), limit)
 
     def wanted(self, node: int, now=None) -> list[dict]:
         """What the agent of ``node`` should be running, one entry per booking.
@@ -930,9 +880,7 @@ class LabSessionService(BaseService):
         resumes = {
             row.reservation_id: row.from_id
             for row in _quiet(
-                lambda: SessionResume.query.filter(
-                    SessionResume.reservation_id.in_([r.id for r in on] or [0])
-                ).all()
+                lambda: self.repository.resumes_among([r.id for r in on] or [0])
             )
             or []
         }
@@ -982,18 +930,16 @@ class LabSessionService(BaseService):
     def record_saved(self, node: int, saved) -> int:
         """Note the sessions whose home the agent of ``node`` kept. Only
         bookings that ran on that machine count; returns how many."""
-        from splent_io.splent_feature_reservations.models import Reservation
-
         kept = 0
         for item in saved[:100] if isinstance(saved, list) else []:
             try:
                 reservation_id = int(item.get("id"))
             except (AttributeError, TypeError, ValueError):
                 continue
-            r = db.session.get(Reservation, reservation_id)
+            r = self.bookings.get_by_id(reservation_id)
             if r is None or not r.node_list or r.node_list[0] != node:
                 continue
-            row = db.session.get(SavedSession, reservation_id)
+            row = self.repository.saved(reservation_id)
             if row is None:
                 db.session.add(
                     SavedSession(
@@ -1041,7 +987,7 @@ class LabSessionService(BaseService):
                 continue
             if reservation_id not in wanted:
                 continue
-            row = db.session.get(LabSession, reservation_id)
+            row = self.repository.get_by_id(reservation_id)
             if row is None:
                 row = LabSession(reservation_id=reservation_id, node=node)
                 db.session.add(row)
@@ -1072,7 +1018,7 @@ class LabSessionService(BaseService):
         """What the session page shows: each part's state and the detail."""
         from splent_io.splent_feature_reservations.models import MODE_MODEL
 
-        row = db.session.get(LabSession, reservation.id)
+        row = self.repository.get_by_id(reservation.id)
         model = reservation.mode == MODE_MODEL
         fresh = _fresh(row)
         used = _used_mb(row) if fresh and not model else None
@@ -1180,7 +1126,7 @@ class LabSessionService(BaseService):
             if r.node_list and r.node_list[0] == node and r.user is not None
         ]
         for r in on:
-            row = db.session.get(LabSession, r.id)
+            row = self.repository.get_by_id(r.id)
             if row is None:
                 continue
             fresh = (now - row.updated_at).total_seconds() < 60
@@ -1193,7 +1139,7 @@ class LabSessionService(BaseService):
                 fresh
                 and ready
                 and row.ready_told_at is None
-                and _claim(r.id, LabSession.ready_told_at.is_(None), ready_told_at=now)
+                and self._claim_ready(r.id, now)
             ):
                 _announce("session_ready", reservation=r)
                 told.append(("ready", r.id))
@@ -1203,14 +1149,7 @@ class LabSessionService(BaseService):
                 and timedelta(0) < left <= warn
                 and r.end - r.start >= 2 * warn
                 and row.ending_told_for != r.end
-                and _claim(
-                    r.id,
-                    db.or_(
-                        LabSession.ending_told_for.is_(None),
-                        LabSession.ending_told_for != r.end,
-                    ),
-                    ending_told_for=r.end,
-                )
+                and self._claim_ending(r.id, r.end)
             ):
                 _announce(
                     "session_ending",
@@ -1221,15 +1160,30 @@ class LabSessionService(BaseService):
                 told.append(("ending", r.id))
         return told
 
+    def notify_or_log(self, node: int) -> None:
+        """``notify`` for an agent's report, which goes on if it fails."""
+        try:
+            self.notify(node)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception("could not tell the owners on %s", node)
+
+    def _claim_ready(self, reservation_id: int, now) -> bool:
+        won = self.repository.claim_ready(reservation_id, now)
+        db.session.commit()
+        return won
+
+    def _claim_ending(self, reservation_id: int, end) -> bool:
+        won = self.repository.claim_ending(reservation_id, end)
+        db.session.commit()
+        return won
+
     def mark_used(self, reservation_id: int) -> None:
         """Note that the owner of ``reservation_id`` went in, the first time."""
         if reservation_id in _USED:
             return
         try:
-            LabSession.query.filter(
-                LabSession.reservation_id == reservation_id,
-                LabSession.used_at.is_(None),
-            ).update({"used_at": utcnow()}, synchronize_session=False)
+            self.repository.mark_used(reservation_id, utcnow())
             db.session.commit()
             _USED.add(reservation_id)
         except Exception:
@@ -1242,16 +1196,6 @@ class LabSessionService(BaseService):
 #: Bookings this worker already noted as used: the gate is asked for every
 #: request, the database only once.
 _USED: set[int] = set()
-
-
-def _claim(reservation_id: int, unclaimed, **values) -> bool:
-    """Set ``values`` on the session of ``reservation_id`` if ``unclaimed``
-    still holds. Only one worker wins; True for it."""
-    won = LabSession.query.filter(
-        LabSession.reservation_id == reservation_id, unclaimed
-    ).update(values, synchronize_session=False)
-    db.session.commit()
-    return won == 1
 
 
 def _extensions(r) -> list[tuple[int, datetime]]:
@@ -1315,18 +1259,15 @@ def record_incidents(node: int, problems) -> int:
     """Keep what went wrong on ``node``, as its agent lists it: each a dict
     with kind, summary and, if any, detail (the last lines of a log), id
     (the booking) and model. Returns how many it kept; drops the old ones."""
-    from splent_io.splent_feature_reservations.models import Reservation
-
     if not isinstance(problems, list):
         return 0
+    bookings = BookingRepository()
     kept = []
     for problem in problems[:INCIDENTS_PER_REPORT]:
         if not isinstance(problem, dict) or problem.get("kind") not in INCIDENT_KINDS:
             continue
         reservation_id = _bounded(problem.get("id"), 0, 2**31 - 1) or None
-        booking = (
-            db.session.get(Reservation, reservation_id) if reservation_id else None
-        )
+        booking = bookings.get_by_id(reservation_id) if reservation_id else None
         model = _printable(problem.get("model"), 200) or (
             booking.model if booking else ""
         )
@@ -1342,9 +1283,7 @@ def record_incidents(node: int, problems) -> int:
         db.session.add(incident)
         kept.append(incident)
     if kept:
-        LabIncident.query.filter(
-            LabIncident.at < utcnow() - timedelta(days=INCIDENT_DAYS)
-        ).delete(synchronize_session=False)
+        LabIncidentRepository().delete_before(utcnow() - timedelta(days=INCIDENT_DAYS))
     db.session.commit()
     if kept:
         _announce_incidents(kept)
@@ -1365,23 +1304,15 @@ def _announce_incidents(kept):
 
 
 def incidents(limit: int = 500) -> list[LabIncident]:
-    return (
-        LabIncident.query.order_by(LabIncident.at.desc(), LabIncident.id.desc())
-        .limit(limit)
-        .all()
-    )
+    return LabIncidentRepository().latest(limit)
 
 
 def unreviewed_incidents() -> int:
-    return (
-        _quiet(LabIncident.query.filter(LabIncident.reviewed_at.is_(None)).count) or 0
-    )
+    return _quiet(LabIncidentRepository().how_many_unreviewed) or 0
 
 
 def review_incidents() -> int:
     """Mark every incident not looked at yet as looked at."""
-    done = LabIncident.query.filter(LabIncident.reviewed_at.is_(None)).update(
-        {LabIncident.reviewed_at: utcnow()}, synchronize_session=False
-    )
+    done = LabIncidentRepository().review_all(utcnow())
     db.session.commit()
     return done
